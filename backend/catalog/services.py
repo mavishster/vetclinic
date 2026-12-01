@@ -1033,6 +1033,18 @@ def repoint_rows(
     return total
 
 
+# Шаг хранения количества единицы (ItemUnit.ratio — 6 знаков) — с запасом на округление
+# и в окне, и в базе.
+_RATIO_STEP = D("0.000001")
+
+
+def _units_mismatch(item: Any, base: str) -> CatalogError:
+    return CatalogError(
+        f"«{item}»: количества единиц не сходятся между собой — проверьте, сколько "
+        f"{base} в каждой её единице."
+    )
+
+
 def _merge_plan(
     main_id: Any, item_ids: list[Any], base_unit_id: Any, units: list[MergeUnit]
 ) -> tuple[ItemMerge, dict[Any, tuple[Any, Decimal]]]:
@@ -1064,6 +1076,7 @@ def _merge_plan(
     targets: dict[Any, Decimal] = {}  # единица → количество в единице учёта
     target_of: dict[str, Any] = {}  # старая единица → во что превращается
     factors: dict[Any, Decimal] = {}
+    slacks: dict[Any, Decimal] = {}  # погрешность factor из-за округления количеств
     for key, unit in stored.items():
         row = plan[key]
         ratio = D(str(row.get("ratio") or 0))
@@ -1085,13 +1098,18 @@ def _merge_plan(
             )
         targets[target.pk] = ratio
         target_of[key] = target.pk
+        # Количества единиц хранятся с 6 знаками: «1 таб. = 1/30 упак.» приходит как 0,033333,
+        # а упаковка дубля даёт точное 1/30. Сравниваем с допуском на это округление
+        # и пересчитываем по самой точной единице позиции (с наименьшей погрешностью).
         factor = ratio / unit.ratio
-        previous = factors.setdefault(unit.item_id, factor)
-        if abs(previous - factor) > D("0.000001") * previous:
-            raise CatalogError(
-                f"«{unit.item}»: количества единиц не сходятся между собой — проверьте, сколько "
-                f"{base} в каждой её единице."
-            )
+        slack = _RATIO_STEP / unit.ratio * (1 + ratio / unit.ratio)
+        previous = factors.get(unit.item_id)
+        if previous is None or slack < slacks[unit.item_id]:
+            if previous is not None and abs(previous - factor) > slacks[unit.item_id] + slack:
+                raise _units_mismatch(unit.item, base)
+            factors[unit.item_id], slacks[unit.item_id] = factor, slack
+        elif abs(previous - factor) > slacks[unit.item_id] + slack:
+            raise _units_mismatch(unit.item, base)
     for item in items:
         factors.setdefault(item.pk, D("1"))  # у позиции нет единиц — пересчитывать нечего
 

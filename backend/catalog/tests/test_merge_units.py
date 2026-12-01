@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from catalog import services as catalog
 from catalog.models import Item, ItemGroup, ItemUnit, Kind, Unit
 
@@ -38,3 +40,69 @@ def test_merge_when_units_trade_places(db) -> None:
     assert sorted((u.unit.name, u.ratio) for u in ItemUnit.objects.filter(item=main)) == [
         ("блок", D("10")), ("коробка", D("20")), ("упак.", D("1")),
     ]  # fmt: skip
+
+
+def test_merge_tablets_into_pack_of_30(db) -> None:
+    """Дубль в таблетках (упак. = 30 таб.) объединяется с позицией в упаковках.
+
+    Окно присылает «1 таб. = 1/30 упак.» с округлением до 6 знаков (0,033333), а упаковка дубля
+    даёт точное 1/30 — расхождение 1e-5 считалось «количества единиц не сходятся».
+    """
+    group = ItemGroup.objects.get(name="Препараты")
+    upak = Unit.objects.get(name="упак.")
+    tab = Unit.objects.get_or_create(name="таб.")[0]
+    main = catalog.save_item(
+        Item(kind=Kind.GOODS, name="Миртацен уп. 30", group=group, base_unit=upak),
+        [
+            {"unit": upak, "price": D("660")},
+            {"unit": tab, "ratio": D("0.033333"), "price": D("25")},
+        ],
+    )
+    dup = catalog.save_item(
+        Item(kind=Kind.GOODS, name="Миртацен 1 табл", group=group, base_unit=tab),
+        [{"unit": tab, "price": D("25")}, {"unit": upak, "ratio": D("30"), "for_sale": False}],
+    )
+    third = D("0.033333")  # как присылает окно: round(1/30, 6)
+
+    summary = catalog.merge_items(
+        main.pk, [main.pk, dup.pk], "Миртацен уп. 30", upak.pk,
+        [
+            {"item_unit": main.units.get(unit=upak).pk, "unit": upak.pk, "ratio": D("1")},
+            {"item_unit": main.units.get(unit=tab).pk, "unit": tab.pk, "ratio": third},
+            {"item_unit": dup.units.get(unit=tab).pk, "unit": tab.pk, "ratio": third},
+            {"item_unit": dup.units.get(unit=upak).pk, "unit": upak.pk, "ratio": D("1")},
+        ],
+        dry_run=False,
+    )  # fmt: skip
+
+    assert [u["unit"] for u in summary["units"]] == ["таб.", "упак."]
+    assert not Item.objects.filter(pk=dup.pk).exists()
+    assert sorted((u.unit.name, u.ratio, u.price) for u in ItemUnit.objects.filter(item=main)) == [
+        ("таб.", D("0.033333"), D("25")),
+        ("упак.", D("1"), D("660")),
+    ]
+
+
+def test_merge_still_refuses_real_mismatch(db) -> None:
+    """Допуск только на округление: если в карточке дубля «упак. = 4 таб.», а в окне
+    таблетка указана как 1/30 упаковки — это ошибка, объединять нельзя."""
+    group = ItemGroup.objects.get(name="Препараты")
+    upak = Unit.objects.get(name="упак.")
+    tab = Unit.objects.get_or_create(name="таб.")[0]
+    main = catalog.save_item(
+        Item(kind=Kind.GOODS, name="Основная", group=group, base_unit=upak),
+        [{"unit": upak, "price": D("660")}],
+    )
+    dup = catalog.save_item(
+        Item(kind=Kind.GOODS, name="Дубль", group=group, base_unit=tab),
+        [{"unit": tab, "price": D("25")}, {"unit": upak, "ratio": D("4"), "for_sale": False}],
+    )
+    with pytest.raises(catalog.CatalogError, match="не сходятся"):
+        catalog.merge_items(
+            main.pk, [main.pk, dup.pk], "Основная", upak.pk,
+            [
+                {"item_unit": main.units.get().pk, "unit": upak.pk, "ratio": D("1")},
+                {"item_unit": dup.units.get(unit=tab).pk, "unit": tab.pk, "ratio": D("0.033333")},
+                {"item_unit": dup.units.get(unit=upak).pk, "unit": upak.pk, "ratio": D("1")},
+            ],
+        )  # fmt: skip
