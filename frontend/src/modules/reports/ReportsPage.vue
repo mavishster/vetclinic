@@ -32,7 +32,9 @@
       </div>
     </div>
 
-    <q-table :rows="rows" :columns="columns" row-key="key" flat bordered dense :loading="loading" :pagination="{ rowsPerPage: 100 }"
+    <SalesAnalysis v-if="tab === 'analysis'" :from="from" :to="to" />
+
+    <q-table v-else :rows="rows" :columns="columns" row-key="key" flat bordered dense :loading="loading" :pagination="{ rowsPerPage: 100 }"
       :no-data-label="current.empty" rows-per-page-label="Строк на странице">
       <template #body-cell-bar="props">
         <q-td :props="props" style="min-width: 120px">
@@ -56,6 +58,7 @@ import { computed, onMounted, ref } from 'vue'
 import { apiGet } from '@/api'
 import { can } from '@/session'
 import { money } from '@/modules/catalog/money'
+import SalesAnalysis from './SalesAnalysis.vue'
 
 const showCost = can('catalog.view_cost')
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -96,6 +99,8 @@ const ALL_TABS = [
       { name: 'bar', label: '', field: 'amount' },
     ],
   },
+  // Анализ продаж — свой экран: фильтры, группировка, счета по строке (ADR-027).
+  { name: 'analysis', label: 'Анализ продаж', icon: 'query_stats', perm: 'billing.view_invoice', period: true, empty: '', columns: () => [] },
   {
     name: 'debtors', label: 'Должники', icon: 'money_off', perm: 'billing.view_invoice', period: false, excel: 'billing/reports/debtors/',
     empty: 'Должников нет', barField: 'debt',

@@ -14,7 +14,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from billing import services
+from billing import analysis, services
 from billing.models import Invoice, InvoiceLine
 from clients import services as clients
 from core import services as core
@@ -422,6 +422,68 @@ class TopItemsReportView(_InvoiceReport):
                 columns.append(("cost", "Себестоимость", 14))
             return xlsx_response("top-items.xlsx", "Популярное", columns, rows)
         return Response(reports.as_text(rows, hide))
+
+
+class AnalysisReportView(_InvoiceReport):
+    """Анализ продаж (ADR-027): ?from=&to=&group=item,month&items=…&groups=…&performers=…
+    &kind=&doctor=&client=&search= (&export=xlsx). Итоги по одному-двум признакам."""
+
+    def get(self, request: Request) -> HttpResponse:
+        date_from, date_to = reports.period(request)
+        group_by = [g for g in str(request.query_params.get("group") or "item").split(",") if g]
+        filters = analysis.filters_from(request.query_params)
+        data = analysis.summary(date_from, date_to, group_by, filters)
+        hide = set() if can_view_cost(request) else {"cost"}
+        if reports.wants_excel(request):
+            columns = [(f"label_{g['name']}", g["title"], 36) for g in data["group_by"]]
+            columns += [
+                ("quantity_text", "Количество", 22),
+                ("lines", "Строк", 8),
+                ("invoices", "Счетов", 9),
+                ("clients", "Клиентов", 10),
+                ("discount", "Скидка", 12),
+                ("amount", "Выручка", 14),
+            ]
+            if not hide:
+                columns.append(("cost", "Себестоимость", 14))
+            rows = [
+                {**row, **{f"label_{d}": label for d, label in row["labels"].items()}}
+                for row in data["rows"]
+            ]
+            return xlsx_response("analysis.xlsx", "Анализ продаж", columns, rows)
+        data["rows"] = reports.as_text(data["rows"], hide)
+        data["totals"] = reports.as_text([data["totals"]], hide)[0]
+        return Response(data)
+
+
+class AnalysisLinesView(_InvoiceReport):
+    """Строки счетов одной строки анализа: те же фильтры + key_<признак>=значение."""
+
+    def get(self, request: Request) -> HttpResponse:
+        date_from, date_to = reports.period(request)
+        params = request.query_params
+        key = {name[4:]: params.get(name) for name in params if name.startswith("key_")}
+        data = analysis.detail(date_from, date_to, analysis.filters_from(params), key)
+        hide = set() if can_view_cost(request) else {"cost"}
+        if reports.wants_excel(request):
+            columns = [
+                ("date", "Дата", 16),
+                ("number", "Счёт", 12),
+                ("client_name", "Клиент", 28),
+                ("pet_name", "Питомец", 16),
+                ("item", "Позиция", 40),
+                ("quantity", "Кол-во", 9),
+                ("unit", "Ед.", 8),
+                ("price", "Цена", 12),
+                ("discount", "Скидка", 11),
+                ("amount", "Сумма", 12),
+                ("performer", "Исполнитель", 24),
+            ]
+            if not hide:
+                columns.append(("cost", "Себестоимость", 14))
+            return xlsx_response("analysis-lines.xlsx", "Строки счетов", columns, data["lines"])
+        data["lines"] = reports.as_text(data["lines"], hide)
+        return Response(data)
 
 
 class DebtorsReportView(_InvoiceReport):
