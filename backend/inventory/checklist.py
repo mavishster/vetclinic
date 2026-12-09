@@ -282,3 +282,28 @@ def save_barcodes(document: StockDocument) -> dict[str, Any]:
     document.checklist = rows
     document.save(update_fields=["checklist"])
     return {"saved": saved, "skipped": skipped}
+
+
+def refresh(document: StockDocument) -> int:
+    """Названия, единицы и количества единиц строк списка — как сейчас в прайсе."""
+    rows = list(document.checklist or [])
+    ids = {row["item_unit"] for row in rows if row.get("item_unit")}
+    found = {
+        str(u.pk): u
+        for u in ItemUnit.objects.filter(pk__in=ids).select_related("item__base_unit", "unit")
+    }
+    changed = 0
+    for row in rows:
+        unit = found.get(str(row.get("item_unit") or ""))
+        if unit is None:
+            continue
+        before = dict(row)
+        current = Row(row=row["row"], name=row.get("name", ""))
+        _fill(current, unit, row.get("match") or "manual")
+        for key in ("item", "item_unit", "item_name", "unit_name", "base_unit", "ratio"):
+            row[key] = getattr(current, key)
+        changed += row != before
+    if changed:
+        document.checklist = rows
+        document.save(update_fields=["checklist"])
+    return changed

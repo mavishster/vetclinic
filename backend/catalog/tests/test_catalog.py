@@ -279,6 +279,21 @@ def test_qty_text_shows_stock_unit_then_packs(db) -> None:
     assert _qty_text(D("12"), "шт.", [(D("1"), "шт.")]) == "12 шт."  # одна единица — как есть
 
 
+def test_qty_text_shows_containers_inside_packs(db) -> None:
+    """Три уровня, когда тара вложена в упаковку: ампулы в коробке, мл в ампулах."""
+    from catalog.services import _qty_text
+
+    lido = [(D("1"), "мл"), (D("2"), "амп."), (D("20"), "упак.")]
+    assert _qty_text(D("437"), "мл", lido) == "437 мл (21 упак. 8 амп. 1 мл)"
+    assert _qty_text(D("16"), "мл", lido) == "16 мл (8 амп.)"
+    assert _qty_text(D("40"), "мл", lido) == "40 мл (2 упак.)"
+    amp = [(D("1"), "амп."), (D("10"), "упак.")]
+    assert _qty_text(D("47"), "амп.", amp) == "47 амп. (4 упак. 7 амп.)"
+    # флаконы разного объёма друг в друга не вложены
+    vials = [(D("1"), "мл"), (D("10"), "фл. 10 мл"), (D("100"), "фл. 100 мл")]
+    assert _qty_text(D("437"), "мл", vials) == "437 мл (4 фл. 100 мл 37 мл)"
+
+
 def test_unit_can_take_place_of_removed_one(db) -> None:
     """Убрали «мл» и поставили «мл» вместо «фл.» — сохранение не должно падать.
 

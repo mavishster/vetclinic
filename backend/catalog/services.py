@@ -9,6 +9,7 @@
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, TypedDict
 
@@ -897,7 +898,9 @@ def _qty_text(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> str:
     """Остаток в единицах учёта → текст для человека.
 
     Сначала точное количество в той единице, в которой ведётся склад, затем — то же
-    крупными единицами: «437 мл (4 фл. 37 мл)», «42 таб. (5 упак. 2 таб.)».
+    крупными единицами: «437 мл (4 фл. 37 мл)», «42 таб. (5 упак. 2 таб.)». Тара внутри
+    крупной упаковки показывается тоже: «47 амп. (4 упак. 7 амп.)», «437 мл (21 упак. 8 амп. 1 мл)».
+    Порции («10 мл») и тара того же вида («фл. 10 мл» при «фл. 100 мл») — не вложены, их нет.
     Если крупной единицы нет или разбивка ничего не добавляет — просто «12 шт.».
     """
     ratios = sorted({(ratio, name) for ratio, name in units if ratio > 0})
@@ -910,17 +913,37 @@ def _qty_text(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> str:
     pack_ratio, pack = ratios[-1]
     main = f"{_number(qty / piece_ratio)} {piece}" if piece_ratio != 1 else f"{_number(qty)} {base}"
     sign = "-" if qty < 0 else ""
-    whole = int((abs(qty) / pack_ratio).to_integral_value(rounding="ROUND_FLOOR"))
-    pieces = (abs(qty) - whole * pack_ratio) / piece_ratio
+
+    def kind(name: str) -> str:
+        return name.split(" ")[0].rstrip(".").lower()
+
+    levels = [(pack_ratio, pack)]
+    for ratio, name in reversed(ratios[1:-1]):
+        inner = levels[-1][0]
+        if (
+            not name[:1].isdigit()
+            and kind(name) not in {kind(n) for _, n in levels} | {kind(piece)}
+            and ratio < inner
+            and (inner / ratio) == (inner / ratio).to_integral_value()
+        ):
+            levels.append((ratio, name))
+    rest = abs(qty)
+    parts: list[str] = []
+    for ratio, name in levels:
+        whole = int((rest / ratio).to_integral_value(rounding="ROUND_FLOOR"))
+        # хвост чуть меньше целой единицы из-за округления — считаем целой
+        left = rest - whole * ratio
+        if left / piece_ratio > ratio / piece_ratio - D("0.02"):
+            whole, left = whole + 1, D(0)
+        if whole:
+            parts.append(f"{whole} {name}")
+        rest = left
+    pieces = rest / piece_ratio
     nearest = pieces.to_integral_value(rounding=ROUND_HALF_UP)
     if abs(pieces - nearest) < D("0.02"):
         pieces = nearest
-    per_pack = pack_ratio / piece_ratio
-    if pieces >= per_pack:  # округление дало целую упаковку
-        whole, pieces = whole + 1, pieces - per_pack
-    if not whole:
+    if not parts:
         return main  # меньше одной упаковки — разбивка ничего не добавит
-    parts = [f"{whole} {pack}"]
     if pieces:
         parts.append(f"{_number(pieces)} {piece}")
     return f"{main} ({sign}{' '.join(parts)})"
@@ -970,9 +993,20 @@ class ItemMerge:
     owners: dict[Any, Any]  # единица → позиция, которой она принадлежала
     factors: dict[Any, Decimal]
     dry_run: bool
+    # Свой множитель у отдельной единицы — когда коэффициенты в карточке были неверны
+    # (точный режим, ADR-028): строки в этой единице пересчитываются по её новому количеству.
+    unit_factors: dict[Any, Decimal] = dataclass_field(default_factory=dict)
+
+    def factor(self, item_id: Any, unit_id: Any = None) -> Decimal:
+        if unit_id is not None and unit_id in self.unit_factors:
+            return self.unit_factors[unit_id]
+        return self.factors[item_id]
 
     def changes_item(self, item_id: Any) -> bool:
-        return item_id != self.main.pk or self.factors[item_id] != 1
+        if item_id != self.main.pk or self.factors[item_id] != 1:
+            return True
+        own = (f for unit, f in self.unit_factors.items() if self.owners.get(unit) == item_id)
+        return any(factor != 1 for factor in own)
 
 
 class MergeUnit(TypedDict):
@@ -997,13 +1031,13 @@ def repoint_rows(
     manager = model._base_manager
     plan: list[tuple[list[Any], dict[str, Any]]] = []
 
-    def updates(item_id: Any, keeper: Any = None) -> dict[str, Any]:
+    def updates(item_id: Any, keeper: Any = None, unit: Any = None) -> dict[str, Any]:
         result: dict[str, Any] = {}
         if item_field:
             result[f"{item_field}_id"] = merge.main.pk
         if keeper is not None and unit_field:
             result[f"{unit_field}_id"] = keeper
-        factor = merge.factors[item_id]
+        factor = merge.factor(item_id, unit)
         if factor != 1:
             result.update({name: F(name) * factor for name in qty_fields})
         return result
@@ -1015,7 +1049,7 @@ def repoint_rows(
                 continue
             pks = list(manager.filter(**{unit_field: old}).values_list("pk", flat=True))
             if pks:
-                plan.append((pks, updates(owner, keeper)))
+                plan.append((pks, updates(owner, keeper, old)))
     if item_field:
         rows = manager.all()
         if unit_field:
@@ -1046,17 +1080,27 @@ def _units_mismatch(item: Any, base: str) -> CatalogError:
 
 
 def _merge_plan(
-    main_id: Any, item_ids: list[Any], base_unit_id: Any, units: list[MergeUnit]
+    main_id: Any,
+    item_ids: list[Any],
+    base_unit_id: Any,
+    units: list[MergeUnit],
+    exact: bool = False,
+    base_factors: dict[Any, Decimal] | None = None,
 ) -> tuple[ItemMerge, dict[Any, tuple[Any, Decimal]]]:
     """Проверить план объединения. Возвращает ItemMerge и для каждой единицы-«хранителя» —
-    (единица, количество в единице учёта)."""
+    (единица, количество в единице учёта).
+
+    exact — точный режим (ADR-028): каждая единица пересчитывается по своему новому
+    количеству, без сверки с остальными (так исправляются неверные коэффициенты), и можно
+    указать одну позицию — сменить ей единицу учёта. base_factors — сколько новых единиц
+    учёта в одной старой единице учёта позиции (для записей без единицы: минимумы, нормы)."""
     ids = list(dict.fromkeys(str(i) for i in item_ids))
     if str(main_id) not in ids:
         ids.insert(0, str(main_id))
     found = {str(i.pk): i for i in Item.objects.filter(pk__in=ids).select_related("base_unit")}
     if len(found) != len(ids):
         raise CatalogError("Позиция не найдена — обновите страницу.")
-    if len(ids) < 2:
+    if len(ids) < 2 and not exact:
         raise CatalogError("Отметьте хотя бы две позиции.")
     items = [found[str(main_id)]] + [found[i] for i in ids if i != str(main_id)]
     if len({i.kind for i in items}) > 1 or items[0].kind == Kind.COMBO:
@@ -1076,6 +1120,7 @@ def _merge_plan(
     targets: dict[Any, Decimal] = {}  # единица → количество в единице учёта
     target_of: dict[str, Any] = {}  # старая единица → во что превращается
     factors: dict[Any, Decimal] = {}
+    unit_factors: dict[Any, Decimal] = {}
     slacks: dict[Any, Decimal] = {}  # погрешность factor из-за округления количеств
     for key, unit in stored.items():
         row = plan[key]
@@ -1098,6 +1143,9 @@ def _merge_plan(
             )
         targets[target.pk] = ratio
         target_of[key] = target.pk
+        if exact:
+            unit_factors[unit.pk] = ratio / unit.ratio
+            continue
         # Количества единиц хранятся с 6 знаками: «1 таб. = 1/30 упак.» приходит как 0,033333,
         # а упаковка дубля даёт точное 1/30. Сравниваем с допуском на это округление
         # и пересчитываем по самой точной единице позиции (с наименьшей погрешностью).
@@ -1110,6 +1158,22 @@ def _merge_plan(
             factors[unit.item_id], slacks[unit.item_id] = factor, slack
         elif abs(previous - factor) > slacks[unit.item_id] + slack:
             raise _units_mismatch(unit.item, base)
+    if exact:
+        for item in items:
+            given = (base_factors or {}).get(item.pk, (base_factors or {}).get(str(item.pk)))
+            own = next(
+                (unit_factors[u.pk] for u in stored.values()
+                 if u.item_id == item.pk and u.unit_id == item.base_unit_id),
+                None,
+            )  # fmt: skip
+            if given is None and own is None:
+                raise CatalogError(
+                    f"«{item}»: укажите, сколько {base} в одной «{item.base_unit}» — у позиции нет "
+                    "такой единицы, чтобы это вычислить."
+                )
+            factor = D(str(given)) if given is not None else own
+            assert factor is not None  # проверено выше
+            factors[item.pk] = factor
     for item in items:
         factors.setdefault(item.pk, D("1"))  # у позиции нет единиц — пересчитывать нечего
 
@@ -1128,9 +1192,41 @@ def _merge_plan(
         owners=owners,
         factors=factors,
         dry_run=True,
+        unit_factors=unit_factors,
     )
     merge.main.base_unit = base_unit
     return merge, keeper_plan
+
+
+def _add_units(
+    main: Item, keeper_plan: dict[Any, tuple[Any, Decimal]], extra: list[UnitData], with_base: bool
+) -> None:
+    """Новые единицы после объединения. with_base — завести и саму единицу учёта, если её
+    не было (была «упак.», стала «таб.»): иначе её не выбрать в документах склада."""
+    taken = {str(unit_id) for unit_id, _ratio in keeper_plan.values()}
+    rows = list(extra)
+    if with_base and str(main.base_unit_id) not in taken:
+        rows.insert(0, {"unit": main.base_unit_id, "ratio": D("1"), "for_sale": False})
+    for data in rows:
+        unit_id = _unit_id(data)
+        ratio = D(str(data.get("ratio", 1)))
+        if str(unit_id) in taken:
+            raise CatalogError(f"Единица «{Unit.objects.get(pk=unit_id)}» уже есть у позиции.")
+        if (str(unit_id) == str(main.base_unit_id)) != (ratio == 1):
+            name = Unit.objects.get(pk=unit_id)
+            raise CatalogError(f"«{name}»: неверное количество {_num(ratio)}.")
+        unit = ItemUnit(
+            item=main,
+            unit_id=unit_id,
+            ratio=ratio,
+            for_sale=bool(data.get("for_sale", False)),
+            for_purchase=bool(data.get("for_purchase", False)),
+            pricing=data.get("pricing", ItemUnit.Pricing.FIXED),
+            price=data.get("price"),
+        )
+        _check_unit(main, unit)
+        unit.save()
+        taken.add(str(unit_id))
 
 
 def _num(value: Decimal) -> str:
@@ -1151,6 +1247,9 @@ def merge_items(
     base_unit_id: Any,
     units: list[MergeUnit],
     dry_run: bool = True,
+    exact: bool = False,
+    base_factors: dict[Any, Decimal] | None = None,
+    extra_units: list[UnitData] | None = None,
 ) -> dict[str, Any]:
     """Объединить позиции прайса в одну, в том числе уже использованные (ADR-026).
 
@@ -1161,7 +1260,7 @@ def merge_items(
     """
     from core.events import items_merging
 
-    merge, keeper_plan = _merge_plan(main_id, item_ids, base_unit_id, units)
+    merge, keeper_plan = _merge_plan(main_id, item_ids, base_unit_id, units, exact, base_factors)
     changes: list[tuple[str, int]] = _merge_own(merge)
     for _receiver, result in items_merging.send(sender=Item, merge=merge):
         changes.extend(list(result or []))
@@ -1212,6 +1311,8 @@ def merge_items(
         keeper.ratio = ratio
         keeper.is_deleted = False
         keeper.save()
+
+    _add_units(main, keeper_plan, extra_units or [], with_base=exact)
 
     others = merge.items[1:]
     main.name = (name or main.name).strip()[:255]

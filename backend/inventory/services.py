@@ -1112,12 +1112,52 @@ def merge_items(merge: Any) -> list[tuple[str, int]]:
         qty_fields=("qty_base", "qty_expected"),
     )  # fmt: skip
     result = [("строки складских документов (черновики)", lines)]
+    result.append(("строки списков из файла в черновиках инвентаризации", _merge_checklists(merge)))
     for model, key, field, title in (
         (MinStock, "warehouse_id", "min_qty", "минимальные остатки"),
         (DepartmentNorm, "department_id", "norm_qty", "нормы отделений"),
     ):
         result.append((title, _merge_limits(model, key, field, merge)))
     return result
+
+
+def _merge_checklists(merge: Any) -> int:
+    """Список из файла склада в черновиках инвентаризации (inventory.checklist): строки
+    помнят позицию и единицу прайса. Без перевода строка, указывающая на объединённый дубль,
+    не отмечалась бы на полке («не выбран товар»). Названия обновляет refresh_checklist."""
+    units = {str(old): str(keeper) for old, keeper in merge.units.items()}
+    items = {str(item.pk) for item in merge.items}
+    touched = 0
+    drafts = StockDocument.objects.filter(
+        kind=StockDocument.Kind.INVENTORY, status=StockDocument.Status.DRAFT
+    ).exclude(checklist=[])
+    for document in drafts:
+        rows = list(document.checklist or [])
+        changed = False
+        for row in rows:
+            if str(row.get("item_unit") or "") in units or str(row.get("item") or "") in items:
+                if row.get("item_unit") and str(row["item_unit"]) in units:
+                    row["item_unit"] = units[str(row["item_unit"])]
+                row["item"] = str(merge.main.pk)
+                touched += 1
+                changed = True
+            for candidate in row.get("candidates") or []:
+                key = str(candidate.get("item_unit") or "")
+                if key in units:
+                    candidate["item_unit"] = units[key]
+                    changed = True
+        if changed and not merge.dry_run:
+            document.checklist = rows
+            document.save(update_fields=["checklist"])
+    return touched
+
+
+def refresh_checklist(document: StockDocument) -> int:
+    """Обновить в списке из файла названия, единицы и количества единиц — после правки
+    прайса (объединения, смены единиц). Возвращает, сколько строк изменилось."""
+    from inventory import checklist as stock_checklist
+
+    return stock_checklist.refresh(document)
 
 
 def _merge_limits(model: Any, key: str, field: str, merge: Any) -> int:
