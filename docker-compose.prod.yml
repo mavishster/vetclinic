@@ -1,8 +1,17 @@
 # Сервер клиники. Запуск: make prod-up (см. docs/INSTALL.md).
 # Адрес системы: http://имя-или-IP-сервера (порт 80). База наружу не открыта.
 
+# Логи контейнеров: не больше 5 файлов по 10 МБ на контейнер, старые удаляются сами.
+# Без ограничения Docker копит логи бесконечно (экран очереди пишет ~2400 строк в час).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   db:
+    logging: *logging
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -19,6 +28,7 @@ services:
       retries: 20
 
   backend:
+    logging: *logging
     build:
       context: ./backend
       target: prod
@@ -38,6 +48,7 @@ services:
         condition: service_healthy
 
   worker:
+    logging: *logging
     build:
       context: ./backend
       target: prod
@@ -58,6 +69,7 @@ services:
         condition: service_healthy
 
   web:
+    logging: *logging
     # Единая точка входа: интерфейс + /api и /admin в backend.
     build: ./frontend
     restart: unless-stopped
@@ -75,6 +87,7 @@ services:
       - backend
 
   backup:
+    logging: *logging
     # Резервные копии базы и файлов каждый день в BACKUP_TIME; по воскресеньям —
     # проверка восстановления. Папку копий лучше держать на другом диске или NAS.
     image: postgres:16-alpine
