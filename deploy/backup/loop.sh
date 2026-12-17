@@ -10,15 +10,15 @@ mkdir -p "$BACKUP_DIR" "$BACKUP_DIR/wal" "$BACKUP_DIR/base"
 chown 70:70 "$BACKUP_DIR/wal"
 done_file="$BACKUP_DIR/.last-run"
 run() {
-    "$(dirname "$0")/backup.sh" || true
+    sh "$(dirname "$0")/backup.sh" || true
     if [ "$(date +%u)" = "7" ] || [ -z "$(ls -1d "$BACKUP_DIR"/base/base-* 2>/dev/null | grep -v '\.part$')" ]; then
-        "$(dirname "$0")/base.sh" || true
-        "$(dirname "$0")/pitr-check.sh" || true
+        sh "$(dirname "$0")/base.sh" || true
+        sh "$(dirname "$0")/pitr-check.sh" || true
     fi
     if [ "$(date +%u)" = "7" ] || [ ! -f "$BACKUP_DIR/.restore-checked" ]; then
-        "$(dirname "$0")/check-restore.sh" && touch "$BACKUP_DIR/.restore-checked" || true
+        sh "$(dirname "$0")/check-restore.sh" && touch "$BACKUP_DIR/.restore-checked" || true
     fi
-    "$(dirname "$0")/sizes.sh" || true
+    sh "$(dirname "$0")/sizes.sh" || true
     date +%Y-%m-%d > "$done_file"
 }
 echo "Резервное копирование: каждый день в $at, хранится $KEEP_DAYS дней, папка $BACKUP_DIR"
@@ -27,7 +27,7 @@ until pg_isready -q; do sleep 3; done
 # Архив журнала только что включили (первый запуск после обновления): полная копия сразу,
 # не дожидаясь ночи, — с неё начинается возможность вернуться на любую секунду.
 if [ -z "$(ls -1d "$BACKUP_DIR"/base/base-* 2>/dev/null | grep -v '\.part$')" ]; then
-    "$(dirname "$0")/base.sh" && "$(dirname "$0")/pitr-check.sh" || true
+    sh "$(dirname "$0")/base.sh" && sh "$(dirname "$0")/pitr-check.sh" || true
 fi
 tick=0
 while true; do
@@ -36,7 +36,7 @@ while true; do
     fi
     tick=$((tick + 1))
     if [ $((tick % 20)) -eq 0 ]; then  # 20 × 30 с = 10 минут
-        "$(dirname "$0")/mirror.sh" || true
+        sh "$(dirname "$0")/mirror.sh" || true
     fi
     sleep 30
 done
