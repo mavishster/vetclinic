@@ -10,7 +10,7 @@
 import itertools
 import re
 from datetime import timedelta
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -145,7 +145,14 @@ SECTION_MODELS = {
     "core.preventionreportaccess": ("prevention", "Профилактика"),
 }
 # Особые права модулей без собственных строк в таблице прав.
-_EXTRA_SPECIALS = {"vetmanager": [("vetmanager.run_import", "Переносить данные из VetManager")]}
+_EXTRA_SPECIALS = {
+    "vetmanager": [("vetmanager.run_import", "Переносить данные из VetManager")],
+    # ADR-029: служебные таблицы ядра без своих строк в таблице прав.
+    "core": [
+        ("core.force_unlock", "Снимать чужую блокировку правки"),
+        ("core.view_rejected_writes", "Смотреть отклонённые сохранения"),
+    ],
+}
 
 
 class PermissionEntity(TypedDict):
@@ -697,18 +704,21 @@ def _save_status(document: Document) -> None:
 
 def post_entry[L: LedgerEntry](model: type[L], document: Document, **fields: Any) -> L:
     """Добавить запись в журнал движений от имени документа."""
-    entry: L = model.objects.create(
+    entry = model.objects.create(
         document_type=ContentType.objects.get_for_model(document),
         document_id=document.pk,
         **fields,
     )
-    return entry
+    return cast(L, entry)
 
 
 def entries_of[L: LedgerEntry](model: type[L], document: Document) -> QuerySet[L]:
     """Записи журнала, созданные документом (включая обратные)."""
-    return model.objects.filter(
-        document_type=ContentType.objects.get_for_model(document), document_id=document.pk
+    return cast(
+        "QuerySet[L]",
+        model.objects.filter(
+            document_type=ContentType.objects.get_for_model(document), document_id=document.pk
+        ),
     )
 
 
@@ -728,7 +738,8 @@ def reverse_entries[L: LedgerEntry](model: type[L], document: Document) -> list[
         }
         for name in model.amount_fields:
             copy[name] = -copy[name]
-        reversals.append(model.objects.create(**copy, reversal_of=entry, posted_at=timezone.now()))
+        copy.update(reversal_of=entry, posted_at=timezone.now())
+        reversals.append(cast(L, model.objects.create(**copy)))
     return reversals
 
 
@@ -1106,10 +1117,47 @@ def backup_status() -> dict[str, Any]:
             problems.append(f"Последней резервной копии больше {int(hours)} ч.")
     if check is not None and not check.get("ok"):
         problems.append("Проверка восстановления из копии не прошла.")
+    # Архив журнала изменений (ADR-029): полная копия раз в неделю и её проверка.
+    base, pitr = read("base"), read("pitr_check")
+    if base is not None and not base.get("ok"):
+        problems.append("Последняя полная копия для архива журнала не удалась.")
+    if pitr is not None and not pitr.get("ok"):
+        problems.append("Проверка архива журнала не прошла: вернуться на момент может не выйти.")
+    archive = _wal_archiver()
+    if archive and archive["failing"]:
+        problems.append("Журнал изменений базы не попадает в архив — см. журнал контейнера db.")
     return {
         "configured": True,
         "backup": backup,
         "restore_check": check,
+        "base": base,
+        "pitr_check": pitr,
+        "wal_archive": archive,
+        "sizes": read("sizes"),
+        "mirror": read("mirror"),
         "ok": not problems,
         "problems": problems,
+    }
+
+
+def _wal_archiver() -> dict[str, Any] | None:
+    """Состояние архива журнала по данным самой базы (pg_stat_archiver)."""
+    from django.db import DatabaseError, connection
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("show archive_mode")
+            if cursor.fetchone()[0] != "on":
+                return None
+            cursor.execute(
+                "select last_archived_time, last_failed_time, failed_count from pg_stat_archiver"
+            )
+            archived, failed, failures = cursor.fetchone()
+    except DatabaseError:
+        return None
+    return {
+        "last_archived": archived,
+        "last_failed": failed,
+        "failures": failures,
+        "failing": failed is not None and (archived is None or failed > archived),
     }

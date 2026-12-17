@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db import models
 
 from core.fields import MoneyField, QuantityField
-from core.models import BaseModel, Directory, Document, LedgerEntry
+from core.models import BaseModel, Directory, Document, LedgerEntry, LineModel
 
 
 class Warehouse(Directory):
@@ -206,8 +206,22 @@ class StockDocument(Document):
 
         services.rollback_stock_document(self)
 
+    def change_stamp(self) -> str:
+        """Отметка изменений документа (ADR-029): версия шапки и последнее изменение строк.
 
-class StockLine(models.Model):
+        Строки меняются операциями без версии документа — так длинная инвентаризация
+        не переписывает шапку на каждую строку, а страница просмотра всё равно видит изменения.
+        """
+        last = (
+            StockLine.history.filter(document_id=self.pk)
+            .order_by("-history_id")
+            .values_list("history_id", flat=True)
+            .first()
+        )
+        return f"{self.version}.{last or 0}"
+
+
+class StockLine(LineModel):
     """Строка складского документа. Количество вводится в любой единице товара."""
 
     document = models.ForeignKey(StockDocument, on_delete=models.CASCADE, related_name="lines")

@@ -16,9 +16,11 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q, QuerySet, Sum
 from django.utils import timezone
+from simple_history.utils import bulk_create_with_history
 
 from catalog import services as catalog
 from catalog.models import Kind
+from core import lines as lines_core
 from core import services as core
 from inventory.models import (
     Batch,
@@ -223,20 +225,76 @@ def _is_department(warehouse_id: Any) -> bool:
     )
 
 
-@transaction.atomic
-def save_document(
-    document: StockDocument, lines: list[LineData] | None = None, *, department_ok: bool = False
-) -> StockDocument:
-    """Сохранить черновик складского документа со строками.
-
-    Документы складов отделений создаёт только раздел «Отделения» (department_ok=True).
-    """
+def _check_department(document: StockDocument, department_ok: bool) -> None:
     if not department_ok and (
         _is_department(document.warehouse_id) or _is_department(document.target_warehouse_id)
     ):
         raise StockError(
             "Склад отделения пополняется и пересчитывается только в разделе «Склад → Отделения»."
         )
+
+
+def _build_line(document: StockDocument, data: Any, line: StockLine | None = None) -> StockLine:
+    """Собрать (не сохраняя) строку документа по правилам вида документа.
+
+    Единица, удалённая объединением позиций, переводится на ту, в которую её объединили
+    (catalog.get_item_unit, ADR-029).
+    """
+    unit = catalog.get_item_unit(getattr(data.get("item_unit"), "pk", data.get("item_unit")))
+    if unit is None:
+        raise StockError("В строке не выбран товар.")
+    if unit.item.kind != Kind.GOODS:
+        raise StockError(f"«{unit.item}» — не товар: услуги и комбинации на складе не учитываются.")
+    quantity = D(str(data.get("quantity") or 0))
+    if document.kind == K.INVENTORY:
+        if quantity < 0:
+            raise StockError(f"«{unit.item}»: количество не может быть отрицательным.")
+    elif quantity <= 0:
+        raise StockError(f"«{unit.item}»: количество должно быть больше нуля.")
+    price = data.get("price")
+    if price in ("",):
+        price = None
+    if document.kind == K.RECEIPT and price is None:
+        raise StockError(f"«{unit.item}»: укажите закупочную цену.")
+    if price is not None and D(str(price)) < 0:
+        raise StockError(f"«{unit.item}»: цена не может быть отрицательной.")
+    return StockLine(
+        document=document,
+        item=unit.item,
+        item_unit=unit,
+        quantity=quantity,
+        qty_base=quantity * unit.ratio,
+        price=price,
+        vat_percent=data.get("vat_percent"),
+        series=(data.get("series") or "").strip(),
+        expiry_date=data.get("expiry_date") or None,
+        manufacturer_id=getattr(data.get("manufacturer"), "pk", data.get("manufacturer")),
+        batch_id=getattr(data.get("batch"), "pk", data.get("batch"))
+        if document.kind != K.RECEIPT
+        else None,
+        qty_expected=data.get("qty_expected") if document.kind == K.INVENTORY else None,
+        checklist_row=data.get("checklist_row") if document.kind == K.INVENTORY else None,
+        position=data.get("position") or 0,
+    )
+
+
+# Поля строки, которые правит страница (для изменения строки по операции, ADR-029).
+LINE_FIELDS = (
+    "item_unit", "quantity", "price", "vat_percent", "series", "expiry_date", "manufacturer",
+    "batch", "qty_expected", "checklist_row", "position",
+)  # fmt: skip
+
+
+@transaction.atomic
+def save_document(
+    document: StockDocument, lines: list[LineData] | None = None, *, department_ok: bool = False
+) -> StockDocument:
+    """Сохранить черновик складского документа (шапку и, если переданы, все строки).
+
+    Документы складов отделений создаёт только раздел «Отделения» (department_ok=True).
+    Строки целиком — для создания и для разделов, ещё не переведённых на save_lines().
+    """
+    _check_department(document, department_ok)
     if document.kind == K.TRANSFER:
         if document.target_warehouse_id is None:
             raise StockError("Выберите склад, на который перемещается товар.")
@@ -249,49 +307,46 @@ def save_document(
     document.save()
     if lines is None:
         return document
-    document.lines.all().delete()
+    document.lines.all().delete()  # удаление каждой строки попадает в её журнал
     rows = []
     for position, data in enumerate(lines):
-        unit = catalog.get_item_unit(getattr(data.get("item_unit"), "pk", data.get("item_unit")))
-        if unit is None:
-            raise StockError("В строке не выбран товар.")
-        if unit.item.kind != Kind.GOODS:
-            raise StockError(
-                f"«{unit.item}» — не товар: услуги и комбинации на складе не учитываются."
-            )
-        quantity = D(str(data.get("quantity") or 0))
-        if document.kind == K.INVENTORY:
-            if quantity < 0:
-                raise StockError(f"«{unit.item}»: количество не может быть отрицательным.")
-        elif quantity <= 0:
-            raise StockError(f"«{unit.item}»: количество должно быть больше нуля.")
-        price = data.get("price")
-        if document.kind == K.RECEIPT and price is None:
-            raise StockError(f"«{unit.item}»: укажите закупочную цену.")
-        if price is not None and D(str(price)) < 0:
-            raise StockError(f"«{unit.item}»: цена не может быть отрицательной.")
-        rows.append(
-            StockLine(
-                document=document,
-                item=unit.item,
-                item_unit=unit,
-                quantity=quantity,
-                qty_base=quantity * unit.ratio,
-                price=price,
-                vat_percent=data.get("vat_percent"),
-                series=(data.get("series") or "").strip(),
-                expiry_date=data.get("expiry_date"),
-                manufacturer_id=getattr(data.get("manufacturer"), "pk", data.get("manufacturer")),
-                batch_id=getattr(data.get("batch"), "pk", data.get("batch"))
-                if document.kind != K.RECEIPT
-                else None,
-                qty_expected=data.get("qty_expected") if document.kind == K.INVENTORY else None,
-                checklist_row=data.get("checklist_row") if document.kind == K.INVENTORY else None,
-                position=position,
-            )
-        )
-    StockLine.objects.bulk_create(rows)
+        line = _build_line(document, data)
+        line.position = position
+        rows.append(line)
+    bulk_create_with_history(rows, StockLine)
     return document
+
+
+def is_locked_kind(document: StockDocument) -> bool:
+    """Документ правит один человек за раз (блокировка правки, ADR-029): инвентаризация —
+    длинный пересчёт одного человека; приход и перемещение собирают вместе."""
+    return document.kind == K.INVENTORY
+
+
+@transaction.atomic
+def save_lines(
+    document: StockDocument,
+    ops: list[dict[str, Any]],
+    user: Any = None,
+    tab: str = "",
+    *,
+    department_ok: bool = False,
+) -> lines_core.LinesResult:
+    """Изменить строки черновика по операциям (ADR-029): только изменённые строки.
+
+    Строку, которую с тех пор изменил другой, не трогает — возвращает конфликт.
+    Инвентаризацию правит один человек: нужна блокировка правки.
+    """
+    from core import locks
+
+    if document.status != StockDocument.Status.DRAFT:
+        raise StockError("Выполненный документ не изменяется — сначала откатите его.")
+    _check_department(document, department_ok)
+    if is_locked_kind(document):
+        locks.require_lock(document, user, tab)
+    return lines_core.sync_lines(
+        document, "lines", ops, lambda data, line: _build_line(document, data, line), LINE_FIELDS
+    )
 
 
 # --- Выполнение и откат -------------------------------------------------------------

@@ -74,6 +74,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "core.context.CurrentUserMiddleware",
+    "core.middleware.RejectedWriteMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -90,6 +91,12 @@ PIN_LOCK_MINUTES = 15
 # Код узла: локальный сервер клиники, облако… Пишется в каждую запись и в номера документов
 # (ADR-002, ADR-012). Латиница и цифры, коротко.
 NODE_ID = os.environ.get("NODE_ID", "K1")
+
+# Сохранность введённых данных (ADR-029).
+# Блокировка правки отпускается, если столько секунд не было ввода.
+LOCK_IDLE_SECONDS = int(os.environ.get("LOCK_IDLE_SECONDS", "120"))
+# Отклонённые сохранения хранятся столько дней.
+REJECTED_KEEP_DAYS = int(os.environ.get("REJECTED_KEEP_DAYS", "30"))
 WSGI_APPLICATION = "config.wsgi.application"
 
 TEMPLATES = [

@@ -86,7 +86,8 @@
 <script setup>
 import TasksBell from '@/modules/inpatient/TasksBell.vue'
 import DepartmentAlertsBell from '@/modules/inventory/DepartmentAlertsBell.vue'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
+import { pendingEditors } from '@/composables/useEditor'
 import { applyFavicon, logoUrl } from '@/modules/core/logo'
 import { useRoute, useRouter } from 'vue-router'
 import sections from '@/modules/registry'
@@ -94,6 +95,16 @@ import { can, logout, session } from '@/session'
 
 const drawerOpen = ref(false)
 const router = useRouter()
+
+// Закрыть вкладку или перезагрузить страницу с несохранённым нельзя незаметно (ADR-029):
+// браузер спросит «Покинуть сайт?». Введённое при этом всё равно лежит в черновике.
+function warnUnsaved(event) {
+  if (!pendingEditors.size) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+window.addEventListener('beforeunload', warnUnsaved)
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnUnsaved))
 const clinicTitle = computed(() => session.user?.clinic || 'Ветклиника')
 const logo = computed(() => logoUrl(session.user?.clinic_logo))
 // Файл логотипа пропал — шапка просто без него, без битой картинки.

@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpResponse
 from rest_framework import serializers, viewsets
@@ -17,9 +18,11 @@ from rest_framework.views import APIView
 
 from catalog import services as catalog
 from catalog.models import Item, Kind
+from core import locks
 from core import services as core
 from core.api import reports
 from core.api.directories import DirectoryViewSet
+from core.api.mixins import VersionedUpdateMixin, locked_response
 from core.api.permissions import ModelPermissions, can_view_cost, require_special, requires
 from core.excel import xlsx_response
 from core.models import DocumentError, PrintTemplate
@@ -79,6 +82,8 @@ class LineSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
     class Meta:
         model = StockLine
         fields = [
+            "id",
+            "version",
             "item_unit",
             "item",
             "item_name",
@@ -99,7 +104,7 @@ class LineSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
             "batch_series",
             "checklist_row",
         ]
-        read_only_fields = ["item", "qty_base"]
+        read_only_fields = ["id", "version", "item", "qty_base"]
         extra_kwargs = {"batch": {"required": False}, "checklist_row": {"required": False}}
 
     def get_batch_label(self, line: StockLine) -> str:
@@ -148,8 +153,12 @@ class DocumentSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
             "checklist_name",
             "executed_at",
             "created_at",
+            "version",
+            "updated_at",
         ]
-        read_only_fields = ["number", "status", "executed_at", "checklist_name"]
+        read_only_fields = [
+            "number", "status", "executed_at", "checklist_name", "version", "updated_at",
+        ]  # fmt: skip
 
     def validate_checklist(self, value: Any) -> list[dict[str, Any]]:
         """Список из файла правится на экране (выбор позиции вручную) — только список строк."""
@@ -198,7 +207,7 @@ class DocumentPagination(PageNumberPagination):
     page_size_query_param = "page_size"
 
 
-class DocumentViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
+class DocumentViewSet(VersionedUpdateMixin, viewsets.ModelViewSet):  # type: ignore[type-arg]
     """Складские документы. Фильтры: ?kind=, ?status=, ?warehouse=, ?search= (номер, поставщик)."""
 
     serializer_class = DocumentSerializer
@@ -251,6 +260,76 @@ class DocumentViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
         except DocumentError as error:
             raise ValidationError({"non_field_errors": [str(error)]}) from error
         return Response(status=204)
+
+    # --- Сохранность введённых данных (ADR-029) ---
+
+    def check_lock(self, instance: StockDocument, tab: str) -> None:
+        if services.is_locked_kind(instance):
+            locks.require_lock(instance, self.request.user, tab)  # type: ignore[arg-type]
+
+    def apply_line_ops(self, instance: StockDocument, ops: list[Any], tab: str) -> list[Any]:
+        if not ops:
+            return []
+        try:
+            result = services.save_lines(instance, ops, self.request.user, tab)
+        except services.StockError as error:
+            raise ValidationError({"non_field_errors": [str(error)]}) from error
+        return list(result["conflicts"])
+
+    @action(detail=True, methods=["post"])
+    def lines(self, request: Request, pk: str | None = None) -> Response:
+        """Строки по операциям, без документа целиком (ADR-029):
+
+        {"ops": [{"op": "add", "key": …}, {"op": "update", "id", "version", …},
+        {"op": "delete", "id", "version"}], "tab": "…"} → {"lines", "keys", "conflicts"}.
+        В ответе — только затронутые строки: длинная инвентаризация не гоняется целиком.
+        """
+        if not request.user.has_perm("inventory.change_stockdocument"):
+            raise PermissionDenied("Нет права изменять складские документы.")
+        document = self.get_object()
+        ops = request.data.get("ops") or []
+        if not isinstance(ops, list):
+            raise ValidationError({"ops": ["Ожидается список операций."]})
+        try:
+            with transaction.atomic():
+                result = services.save_lines(
+                    document, ops, request.user, str(request.data.get("tab") or "")
+                )
+        except locks.LockError as error:
+            return locked_response(error)
+        except services.StockError as error:
+            raise ValidationError({"non_field_errors": [str(error)]}) from error
+        touched = {str(op.get("id")) for op in ops if op.get("op") == "update"}
+        touched |= {str(pk) for pk in result["keys"].values()}
+        rows = StockLine.objects.filter(document=document, pk__in=touched).select_related(
+            "item__base_unit", "item_unit__unit", "batch", "manufacturer"
+        )
+        lines = LineSerializer(rows, many=True, context=self.get_serializer_context()).data
+        if not can_view_cost(request):
+            for line in lines:
+                line["price"] = None
+        status_code = 409 if result["conflicts"] else 200
+        return Response(
+            {
+                "lines": lines,
+                "keys": {k: str(v) for k, v in result["keys"].items()},
+                "conflicts": result["conflicts"],
+            },
+            status=status_code,
+        )
+
+    @action(detail=True, methods=["get"])
+    def units(self, request: Request, pk: str | None = None) -> Response:
+        """Единицы всех товаров документа одним ответом — для выбора единицы в строках
+        (раньше страница спрашивала по каждой строке отдельно)."""
+        document = self.get_object()
+        items = {str(i) for i in document.lines.values_list("item_id", flat=True)}
+        result: dict[str, list[dict[str, Any]]] = {}
+        for u in catalog.item_units_of(list(items)):
+            result.setdefault(str(u.item_id), []).append(
+                {"item_unit": str(u.pk), "unit_name": u.unit.name, "ratio": _text(u.ratio)}
+            )
+        return Response(result)
 
     @action(detail=True, methods=["post"])
     def fill(self, request: Request, pk: str | None = None) -> Response:

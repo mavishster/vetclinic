@@ -4,7 +4,7 @@ from django.db import models
 
 from core import services
 from core.fields import MoneyField
-from core.models import Document, DocumentError, LedgerEntry
+from core.models import Document, DocumentError, LedgerEntry, LineModel
 
 
 class SampleLedger(LedgerEntry):
@@ -34,3 +34,15 @@ class SampleDocument(Document):
 
 class OtherDocument(Document):
     doc_type = "other"
+
+
+class SampleLine(LineModel):
+    """Строка примерного документа — для core.lines (ADR-029)."""
+
+    document = models.ForeignKey(SampleDocument, on_delete=models.CASCADE, related_name="lines")
+    name = models.CharField(max_length=50)
+    quantity = models.IntegerField(default=1)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "id"]

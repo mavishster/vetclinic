@@ -18,7 +18,10 @@ from django.utils import timezone
 
 from catalog import services as catalog
 from clients import services as clients
+from core import lines as core_lines
+from core import locks
 from core import services as core
+from core.context import get_current_user
 from core.html import clean
 from inventory import services as inventory
 from medical.models import Prevention, PreventionType, Visit, VisitDiagnosis, VisitItem
@@ -85,9 +88,21 @@ def visit_for_appointment(appointment: Any, doctor: Any) -> Visit:
     return start_visit(appointment.pet, appointment.doctor or doctor, appointment)
 
 
+def _require_lock(visit: Visit, tab: str) -> None:
+    """Приём правит один человек за раз — врач или регистратор под диктовку (ADR-029)."""
+    if visit.pk is not None:
+        locks.require_lock(visit, get_current_user(), tab)
+
+
 @transaction.atomic
-def save_visit(visit: Visit, diagnoses: list[tuple[Any, str]] | None = None) -> Visit:
-    """Сохранить запись: очистить текст, собрать позиции из «@», записать вес питомцу."""
+def save_visit(
+    visit: Visit, diagnoses: list[tuple[Any, str]] | None = None, tab: str = ""
+) -> Visit:
+    """Сохранить запись: очистить текст, собрать позиции из «@», записать вес питомцу.
+
+    Сохранять может тот, кто сейчас правит запись (блокировка правки) — иначе LockError.
+    """
+    _require_lock(visit, tab)
     if not visit.doctor.is_active:
         raise MedicalError("Выбранный врач уволен — выберите работающего сотрудника.")
     if visit.temperature is not None and not Decimal("30") <= visit.temperature <= Decimal("45"):
@@ -99,11 +114,11 @@ def save_visit(visit: Visit, diagnoses: list[tuple[Any, str]] | None = None) -> 
     visit.save()
     _sync_items(visit)
     if diagnoses is not None:
-        visit.diagnoses.all().delete()
-        VisitDiagnosis.objects.bulk_create(
-            VisitDiagnosis(visit=visit, diagnosis_id=getattr(d, "pk", d), kind=kind)
-            for d, kind in diagnoses
-        )
+        core_lines.reconcile(
+            visit, "diagnoses",
+            [VisitDiagnosis(diagnosis_id=getattr(d, "pk", d), kind=kind) for d, kind in diagnoses],
+            ("diagnosis", "kind"),
+        )  # fmt: skip
     if visit.weight is not None:
         try:
             clients.set_weight_on(visit.pet, timezone.localtime(visit.date).date(), visit.weight)
@@ -113,7 +128,6 @@ def save_visit(visit: Visit, diagnoses: list[tuple[Any, str]] | None = None) -> 
 
 
 def _sync_items(visit: Visit) -> None:
-    visit.items.all().delete()
     rows = []
     for section, html in (
         (VisitItem.Section.TREATMENT, visit.treatment_html),
@@ -126,7 +140,7 @@ def _sync_items(visit: Visit) -> None:
             for pk, n in counts.items()
             if pk in known
         ]
-    VisitItem.objects.bulk_create(rows)
+    core_lines.reconcile(visit, "items", rows, ("item_unit", "quantity", "section"))
 
 
 def doctors() -> list[Any]:
@@ -634,9 +648,15 @@ def import_vetmanager_templates(
 
 
 @transaction.atomic
-def save_prescriptions(visit: Visit, rows: list[dict[str, Any]]) -> None:
-    """Заменить назначения записи. Препарат — из прайса или названием."""
+@transaction.atomic
+def save_prescriptions(visit: Visit, rows: list[dict[str, Any]], tab: str = "") -> None:
+    """Заменить назначения записи. Препарат — из прайса или названием.
+
+    В базе и журнале меняются только изменённые назначения (ADR-029).
+    """
     from medical.models import Prescription
+
+    _require_lock(visit, tab)
 
     prepared = []
     for position, row in enumerate(rows):
@@ -662,8 +682,8 @@ def save_prescriptions(visit: Visit, rows: list[dict[str, Any]]) -> None:
                 sell_qty=qty if unit is not None else None, position=position,
             )
         )  # fmt: skip
-    visit.prescriptions.all().delete()
-    Prescription.objects.bulk_create(prepared)
+    fields = ("item", "drug_name", "dose", "route", "frequency", "days", "comment")
+    core_lines.reconcile(visit, "prescriptions", prepared, (*fields, "sell_unit", "sell_qty"))
 
 
 def prescriptions_context(visit: Visit) -> dict[str, Any]:

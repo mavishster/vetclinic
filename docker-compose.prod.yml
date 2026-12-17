@@ -19,8 +19,25 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-vetclinic}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в файле .env}
       TZ: ${TZ:-Asia/Bishkek}
+    # Архив журнала изменений (ADR-029): каждый готовый кусок журнала — в папку копий,
+    # не реже раза в минуту. Вместе с еженедельной полной копией это восстановление
+    # на любую секунду (make restore-at). pg_hba.conf — свой: копия базы для архива.
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60
+      - -c
+      - archive_command=sh /scripts/archive-wal.sh %p %f
+      - -c
+      - hba_file=/scripts/pg_hba.conf
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./deploy/backup:/scripts:ro
+      - ${BACKUP_HOST_DIR:-./backups}:/backups
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -102,6 +119,9 @@ services:
       - ./deploy/backup:/scripts:ro
       - ${BACKUP_HOST_DIR:-./backups}:/backups
       - media:/media
+      # Второе устройство для копий (ADR-029): внешний диск, NAS. Пока не задано — папка
+      # рядом, и зеркало не включается (нет метки .vetclinic-mirror, см. docs/INSTALL.md).
+      - ${BACKUP_MIRROR_HOST_DIR:-./backups-mirror}:/mirror
     entrypoint: ["sh", "/scripts/loop.sh"]
     depends_on:
       db:

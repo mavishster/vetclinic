@@ -8,7 +8,7 @@
         <h1 class="text-h5 q-my-none">{{ docKind(form.kind).label }}{{ form.number ? ` № ${form.number}` : '' }}</h1>
         <q-badge v-if="form.id" :color="executed ? 'positive' : 'grey-6'" :label="executed ? 'выполнен' : 'черновик'" />
         <q-space />
-        <template v-if="!executed && canEdit">
+        <template v-if="!executed && canEdit && !editor.readonly.value">
           <q-btn v-if="form.id && can('inventory.delete_stockdocument')" flat color="negative" icon="delete" label="Удалить" @click="remove" />
           <q-btn outline color="primary" icon="save" label="Сохранить черновик" :loading="busy === 'save'" @click="save()" />
           <q-btn color="positive" unelevated icon="task_alt" label="Выполнить" :loading="busy === 'execute'" @click="execute" />
@@ -18,29 +18,33 @@
         </q-btn>
         <q-btn v-if="executed && can('inventory.rollback_stockdocument')" outline color="warning" icon="undo" label="Откатить" :loading="busy === 'rollback'" @click="rollback" />
       </div>
+      <!-- ADR-029: состояние сохранения всегда на виду; кто сейчас вводит; история. -->
+      <div v-if="!executed" class="q-mb-md">
+        <EditorStatus :editor="editor" :history="!!form.id" @history="showHistory" />
+      </div>
 
       <div class="row q-col-gutter-sm q-mb-md">
-        <q-input v-model="dateText" type="datetime-local" label="Дата" stack-label outlined dense class="col-12 col-sm-3" :readonly="executed" />
+        <q-input v-model="dateText" type="datetime-local" label="Дата" stack-label outlined dense class="col-12 col-sm-3" :readonly="locked" />
         <q-select v-model="form.warehouse" :options="warehouses" option-value="id" option-label="name" emit-value map-options
-          outlined dense :label="form.kind === 'transfer' ? 'Со склада' : 'Склад'" class="col-12 col-sm-3" :readonly="executed" />
+          outlined dense :label="form.kind === 'transfer' ? 'Со склада' : 'Склад'" class="col-12 col-sm-3" :readonly="locked" />
         <q-select v-if="form.kind === 'transfer'" v-model="form.target_warehouse" :options="warehouses" option-value="id"
-          option-label="name" emit-value map-options outlined dense label="На склад" class="col-12 col-sm-3" :readonly="executed" />
+          option-label="name" emit-value map-options outlined dense label="На склад" class="col-12 col-sm-3" :readonly="locked" />
         <template v-if="form.kind === 'receipt' || form.kind === 'return'">
           <q-select v-model="form.counterparty" :options="counterparties" option-value="id" option-label="name" emit-value
             map-options outlined dense clearable use-input input-debounce="0" new-value-mode="add-unique" label="Поставщик"
-            class="col-12 col-sm-3" :readonly="executed" @new-value="addCounterparty" />
-          <q-input v-if="form.kind === 'receipt'" v-model="form.supplier_number" label="№ накладной поставщика" outlined dense class="col-6 col-sm-2" :readonly="executed" />
-          <q-input v-if="form.kind === 'receipt'" v-model="form.supplier_date" type="date" label="от" stack-label outlined dense class="col-6 col-sm-2" :readonly="executed" />
+            class="col-12 col-sm-3" :readonly="locked" @new-value="addCounterparty" />
+          <q-input v-if="form.kind === 'receipt'" v-model="form.supplier_number" label="№ накладной поставщика" outlined dense class="col-6 col-sm-2" :readonly="locked" />
+          <q-input v-if="form.kind === 'receipt'" v-model="form.supplier_date" type="date" label="от" stack-label outlined dense class="col-6 col-sm-2" :readonly="locked" />
         </template>
         <q-select v-if="form.kind === 'write_off' && form.department" v-model="form.department" :options="departments" option-value="id" option-label="name"
-          emit-value map-options clearable outlined dense label="На отделение" class="col-12 col-sm-3" :readonly="executed"
+          emit-value map-options clearable outlined dense label="На отделение" class="col-12 col-sm-3" :readonly="locked"
           hint="Старое списание на отделение. Теперь — «Склад → Отделения»" />
         <q-input v-if="form.kind === 'write_off'" v-model="form.reason" label="Причина списания" outlined dense class="col-12 col-sm-4"
-          :readonly="executed" />
-        <q-input v-model="form.comment" label="Комментарий" outlined dense class="col-12" :readonly="executed" />
+          :readonly="locked" />
+        <q-input v-model="form.comment" label="Комментарий" outlined dense class="col-12" :readonly="locked" />
       </div>
 
-      <div v-if="form.kind === 'inventory' && !executed" class="row q-col-gutter-sm items-center q-mb-sm">
+      <div v-if="form.kind === 'inventory' && !locked" class="row q-col-gutter-sm items-center q-mb-sm">
         <q-select v-model="fillGroup" :options="groups" option-value="id" option-label="name" emit-value map-options outlined dense
           clearable label="Только группа" class="col-12 col-sm-4" />
         <div class="col-auto">
@@ -52,7 +56,7 @@
         </div>
       </div>
 
-      <div v-if="form.kind === 'inventory' && !executed && !form.checklist?.length" class="row q-col-gutter-sm items-center q-mb-sm">
+      <div v-if="form.kind === 'inventory' && !locked && !form.checklist?.length" class="row q-col-gutter-sm items-center q-mb-sm">
         <q-file v-model="checklistFile" outlined dense accept=".xlsx,.csv" label="Список из файла склада (Excel)" class="col-12 col-sm-4"
           :loading="busy === 'checklist'" @update:model-value="loadChecklist"><template #prepend><q-icon name="checklist" /></template></q-file>
         <div class="col text-caption text-grey-7">
@@ -62,11 +66,11 @@
       </div>
 
       <ChecklistPanel v-if="form.kind === 'inventory' && form.checklist?.length" ref="panel" :rows="form.checklist"
-        :lines="form.lines" :name="form.checklist_name" :executed="executed" :can-barcodes="can('catalog.change_item')"
+        :lines="form.lines" :name="form.checklist_name" :executed="locked" :can-barcodes="can('catalog.change_item')"
         :busy="busy === 'barcodes'" @tick="tickRow" @untick="untickRow" @pick="pickRow" @barcodes="saveBarcodes"
         @clear="clearChecklist" />
 
-      <div v-if="!executed" class="row q-col-gutter-sm items-center q-mb-sm">
+      <div v-if="!locked" class="row q-col-gutter-sm items-center q-mb-sm">
         <q-input ref="scanner" v-model="barcode" outlined dense class="col-12 col-sm-4" placeholder="Сканер: штрихкод + Enter"
           @keydown.enter.prevent="scan"><template #prepend><q-icon name="qr_code_scanner" /></template></q-input>
         <q-select v-model="picked" :options="found" option-value="item_unit" option-label="label" emit-value use-input input-debounce="300"
@@ -88,42 +92,42 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(line, i) in form.lines" :key="i">
+          <tr v-for="(line, i) in form.lines" :key="line.id || line._key">
             <td>{{ line.item_name }}<div class="text-caption text-grey-7">= {{ base(line) }} {{ line.base_unit }}</div></td>
             <td style="min-width: 110px">
               <q-select v-model="line.item_unit" :options="line.units" option-value="item_unit" option-label="unit_name" emit-value
-                map-options dense borderless :readonly="executed" />
+                map-options dense borderless :readonly="locked" />
             </td>
             <td v-if="form.kind === 'inventory'" class="text-right text-grey-8">
               {{ line.qty_expected === null || line.qty_expected === undefined ? '—' : `${Number(line.qty_expected)} ${line.base_unit}` }}
             </td>
-            <td style="width: 100px"><q-input v-model="line.quantity" type="number" step="any" min="0" dense borderless input-class="text-right" :readonly="executed" /></td>
+            <td style="width: 100px"><q-input v-model="line.quantity" type="number" step="any" min="0" dense borderless input-class="text-right" :readonly="locked" /></td>
             <td v-if="form.kind === 'inventory'" class="text-right text-weight-medium" :class="diffClass(line)">{{ diffText(line) }}</td>
             <template v-if="form.kind === 'receipt'">
-              <td style="width: 120px"><q-input v-model="line.price" type="number" step="0.01" min="0" dense borderless input-class="text-right" :readonly="executed" /></td>
+              <td style="width: 120px"><q-input v-model="line.price" type="number" step="0.01" min="0" dense borderless input-class="text-right" :readonly="locked" /></td>
               <td class="text-right">{{ money((Number(line.price) || 0) * (Number(line.quantity) || 0)) }}</td>
-              <td style="width: 120px"><q-input v-model="line.series" dense borderless :readonly="executed" /></td>
-              <td style="width: 150px"><q-input v-model="line.expiry_date" type="date" dense borderless :readonly="executed" /></td>
+              <td style="width: 120px"><q-input v-model="line.series" dense borderless :readonly="locked" /></td>
+              <td style="width: 150px"><q-input v-model="line.expiry_date" type="date" dense borderless :readonly="locked" /></td>
             </template>
             <template v-else-if="form.kind === 'inventory'">
               <td>
                 {{ line.batch_label || (line.batch ? 'партия' : 'новая партия') }}
-                <q-input v-if="!line.batch" v-model="line.series" dense borderless :readonly="executed" placeholder="серия" />
+                <q-input v-if="!line.batch" v-model="line.series" dense borderless :readonly="locked" placeholder="серия" />
               </td>
               <td style="width: 150px">
-                <q-input v-if="!line.batch" v-model="line.expiry_date" type="date" dense borderless :readonly="executed" />
+                <q-input v-if="!line.batch" v-model="line.expiry_date" type="date" dense borderless :readonly="locked" />
               </td>
               <td style="width: 110px">
                 <q-input v-if="!line.batch" v-model="line.price" type="number" step="0.01" min="0" dense borderless input-class="text-right"
-                  :readonly="executed" placeholder="как прошлая" />
+                  :readonly="locked" placeholder="как прошлая" />
               </td>
             </template>
             <td v-else style="min-width: 200px">
               <q-select v-model="line.batch" :options="line.batches" option-value="batch" option-label="label" emit-value map-options
-                dense borderless clearable :readonly="executed" :placeholder="executed ? '' : 'по сроку годности'"
+                dense borderless clearable :readonly="locked" :placeholder="executed ? '' : 'по сроку годности'"
                 @focus="loadBatches(line)" />
             </td>
-            <td class="text-right"><q-btn v-if="!executed" flat round dense size="sm" icon="close" @click="form.lines.splice(i, 1)" /></td>
+            <td class="text-right"><q-btn v-if="!locked" flat round dense size="sm" icon="close" @click="form.lines.splice(i, 1)" /></td>
           </tr>
           <tr v-if="!form.lines.length"><td colspan="9" class="text-grey-7">Отсканируйте штрихкод или найдите товар по названию</td></tr>
         </tbody>
@@ -195,12 +199,15 @@
 <script setup>
 // Складской документ: приход, расход, перемещение. Строки — сканером или поиском.
 // Количество — в любой единице товара, остаток ведётся в единице учёта.
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuasar } from 'quasar'
 import { apiDelete, apiGet, apiPatch, apiPost, apiUpload, existingByName, fieldErrors, openPostedFile } from '@/api'
 import { can } from '@/session'
 import { money } from '@/modules/catalog/money'
+import { tabId, useEditor } from '@/composables/useEditor'
+import EditorStatus from '@/components/EditorStatus.vue'
+import HistoryDialog from '@/components/HistoryDialog.vue'
 import { docKind } from './routes'
 import ChecklistPanel from './ChecklistPanel.vue'
 
@@ -235,7 +242,7 @@ async function fill() {
   const { ok, data } = await apiPost(`inventory/documents/${form.value.id}/fill/`, { group: fillGroup.value })
   busy.value = ''
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось заполнить')
-  applyDocument(data)
+  await setDocument(data)
   if (props.id === 'new') router.replace(`/inventory/documents/${data.id}`)
 }
 const found = ref([])
@@ -254,8 +261,8 @@ const unitOf = (line) => line.units.find((u) => u.item_unit === line.item_unit)
 const base = (line) => Number(((Number(line.quantity) || 0) * Number(unitOf(line)?.ratio || 1)).toFixed(3))
 
 // Все единицы товара — чтобы в строке можно было сменить упаковку на штуки и обратно.
-async function unitsOf(itemId, name) {
-  const { data } = await apiGet(`inventory/stock/lookup/?search=${encodeURIComponent(name)}`)
+async function unitsOf(itemId) {
+  const { data } = await apiGet(`inventory/stock/lookup/?item=${encodeURIComponent(itemId)}`)
   return (data ?? []).filter((u) => u.item === itemId)
 }
 
@@ -293,11 +300,12 @@ async function addPack(unit, pack = null, checklistRow = null) {
     toTop(existing)
     return existing
   }
-  const units = await unitsOf(unit.item, unit.item_name)
+  const units = await unitsOf(unit.item)
   const line = {
     item: unit.item, item_name: unit.item_name, base_unit: unit.base_unit, item_unit: unit.item_unit,
     units: units.length ? units : [unit], quantity: '1', price: null, series: pack?.series || '',
     expiry_date: pack?.expiry || null, batch: null, batches: [], qty_expected: null, checklist_row: checklistRow,
+    _key: `k${++keySeq}`,
   }
   form.value.lines.unshift(line)
   return form.value.lines[0] ?? line
@@ -421,6 +429,7 @@ async function loadChecklist(file) {
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось прочитать файл')
   form.value.checklist = data.checklist
   form.value.checklist_name = data.checklist_name
+  original.head.checklist = clone(data.checklist)
   const s = data.checklist_summary
   $q.notify({ type: 'positive', timeout: 6000,
     message: `Позиций: ${s.total}. По штрихкоду: ${s.barcode}, по названию: ${s.name}, похожие: ${s.similar}, нет в прайсе: ${s.missing}` })
@@ -429,12 +438,12 @@ async function loadChecklist(file) {
 
 async function tickRow(row, quantity) {
   if (!row.item_unit || lineByRow(row)) return
-  const units = await unitsOf(row.item, row.item_name)
+  const units = await unitsOf(row.item)
   form.value.lines.unshift({
     item: row.item, item_name: row.item_name, base_unit: row.base_unit, item_unit: row.item_unit,
     units: units.length ? units : [{ item_unit: row.item_unit, unit_name: row.unit_name, ratio: row.ratio }],
     quantity: quantity ?? row.qty_file ?? '1', price: null, series: '', expiry_date: row.expiry || null, batch: null,
-    batches: [], qty_expected: null, checklist_row: row.row,
+    batches: [], qty_expected: null, checklist_row: row.row, _key: `k${++keySeq}`,
   })
 }
 
@@ -458,6 +467,7 @@ async function saveBarcodes() {
   busy.value = ''
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось записать штрихкоды')
   form.value.checklist = data.checklist
+  original.head.checklist = clone(data.checklist)
   $q.notify({ type: data.skipped.length ? 'warning' : 'positive', timeout: 8000,
     message: `Записано штрихкодов: ${data.saved}`
       + (data.skipped.length ? `. Пропущено ${data.skipped.length}: ${data.skipped.slice(0, 3).join('; ')}` : '') })
@@ -470,7 +480,10 @@ function clearChecklist() {
   }).onOk(async () => {
     if (!(await save(true, false))) return
     const { ok, data } = await apiPost(`inventory/documents/${form.value.id}/checklist_clear/`)
-    if (ok) Object.assign(form.value, { checklist: data.checklist, checklist_name: data.checklist_name })
+    if (ok) {
+      Object.assign(form.value, { checklist: data.checklist, checklist_name: data.checklist_name })
+      original.head.checklist = clone(data.checklist)
+    }
   })
 }
 
@@ -515,26 +528,213 @@ function body() {
   }
 }
 
-// navigate=false — не менять адрес страницы (при «Выполнить» новый документ сначала
-// сохраняется, а смена адреса пересоздала бы экран и потеряла сообщение об ошибке).
-async function save(silent = false, navigate = true) {
-  error.value = ''
-  busy.value = busy.value || 'save'
-  const { ok, data } = form.value.id
-    ? await apiPatch(`inventory/documents/${form.value.id}/`, body())
-    : await apiPost('inventory/documents/', body())
-  if (busy.value === 'save') busy.value = ''
+// --- Сохранение (ADR-029) ---------------------------------------------------------
+// Новый документ создаётся целиком. Дальше уходят только изменения: строки — операциями
+// (добавить / изменить / удалить, у каждой строки своя версия), шапка — изменёнными полями
+// с их прежними значениями. Сохраняет модуль редактирования: сам, через 2 секунды после
+// ввода, и по кнопке. Инвентаризацию правит один человек за раз (блокировка правки).
+const HEAD_FIELDS = ['date', 'warehouse', 'target_warehouse', 'counterparty', 'supplier_number', 'supplier_date',
+  'reason', 'department', 'comment', 'checklist']
+const LINE_FIELDS = ['item_unit', 'quantity', 'price', 'series', 'expiry_date', 'batch', 'qty_expected', 'checklist_row']
+const clone = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)))
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+const lineValues = (l) => ({
+  item_unit: l.item_unit, quantity: l.quantity, price: l.price === '' ? null : l.price ?? null, series: l.series || '',
+  expiry_date: l.expiry_date || null, batch: l.batch || null, qty_expected: l.qty_expected ?? null,
+  checklist_row: l.checklist_row ?? null,
+})
+// Что было на сервере при загрузке (и после каждого сохранения): с ним сравнивается экран.
+let original = { version: null, head: {}, lines: {} }
+let keySeq = 0
+let applying = 0 // изменения формы самой страницей (загрузка) — не ввод
+
+function remember(data) {
+  original = {
+    version: data.version,
+    head: Object.fromEntries(HEAD_FIELDS.map((f) => [f, clone(data[f])])),
+    lines: Object.fromEntries(data.lines.map((l) => [String(l.id), { ...lineValues(l), version: l.version }])),
+  }
+}
+
+function changes() {
+  const head = {}
+  const was = {}
+  for (const f of HEAD_FIELDS) {
+    if (!same(form.value[f], original.head[f])) {
+      head[f] = clone(form.value[f])
+      was[f] = clone(original.head[f])
+    }
+  }
+  const ops = []
+  const present = new Set()
+  for (const line of form.value.lines) {
+    const values = lineValues(line)
+    if (!line.id) {
+      line._key ||= `k${++keySeq}`
+      ops.push({ op: 'add', key: line._key, ...values })
+      continue
+    }
+    present.add(String(line.id))
+    const stored = original.lines[String(line.id)]
+    if (!stored) continue
+    const changed = Object.fromEntries(LINE_FIELDS.filter((f) => !same(values[f], stored[f])).map((f) => [f, values[f]]))
+    if (Object.keys(changed).length) ops.push({ op: 'update', id: line.id, version: stored.version, ...changed })
+  }
+  for (const [id, stored] of Object.entries(original.lines)) {
+    if (!present.has(id)) ops.push({ op: 'delete', id: Number(id), version: stored.version })
+  }
+  return { head, was, ops }
+}
+
+async function create(navigate) {
+  const { ok, status, data } = await apiPost('inventory/documents/', body(), { quiet: true })
   if (!ok) {
     error.value = Object.values(fieldErrors(data))[0] || 'Не удалось сохранить'
-    return false
+    return { ok, status, data }
   }
-  if (!form.value.id) {
-    form.value.id = data.id
-    if (navigate) router.replace(`/inventory/documents/${data.id}`)
+  await setDocument(data)
+  if (navigate) router.replace(`/inventory/documents/${data.id}`)
+  return { ok, status, data }
+}
+
+async function saveLines(ops) {
+  const result = await apiPost(`inventory/documents/${form.value.id}/lines/`, { ops, tab: tabId() }, { quiet: true })
+  const { ok, status, data } = result
+  if (status === 409) {
+    await conflictReload('Часть строк уже изменили в другом окне или на другом компьютере.')
+    return result
   }
+  if (!ok) return result
+  const byId = Object.fromEntries((data.lines || []).map((l) => [String(l.id), l]))
+  for (const op of ops) {
+    if (op.op === 'delete') {
+      delete original.lines[String(op.id)]
+      continue
+    }
+    const id = op.op === 'add' ? data.keys[op.key] : String(op.id)
+    const saved = byId[String(id)]
+    if (!saved) continue
+    const line = form.value.lines.find((l) => (op.op === 'add' ? l._key === op.key : String(l.id) === String(id)))
+    const sent = op.op === 'add' ? op : { ...original.lines[String(id)], ...op }
+    original.lines[String(id)] = { ...lineValues({ ...sent, item_unit: saved.item_unit }), version: saved.version }
+    if (line) {
+      applying++
+      Object.assign(line, { id: saved.id, version: saved.version })
+      // Единица, удалённая объединением позиций, — сервер перевёл строку на основную.
+      if (line.item_unit === sent.item_unit && saved.item_unit !== sent.item_unit) {
+        line.item_unit = saved.item_unit
+        line.item_name = saved.item_name
+        line.units = await unitsOf(saved.item)
+      }
+      await nextTick()
+      applying--
+    }
+  }
+  return result
+}
+
+async function saveHead(head, was) {
+  const payload = { base_version: original.version, changes: head, original: was, tab: tabId() }
+  const result = await apiPatch(`inventory/documents/${form.value.id}/`, payload, { quiet: true })
+  const { ok, status, data } = result
+  if (status === 409 && data?.conflicts) {
+    await chooseConflicts(data)
+    return result
+  }
+  if (!ok) return result
+  original.version = data.version
+  for (const f of Object.keys(head)) original.head[f] = clone(head[f])
   form.value.number = data.number
-  if (!silent) $q.notify({ type: 'positive', message: 'Черновик сохранён' })
-  return true
+  return result
+}
+
+// Сохранить то, что изменилось (вызывает модуль редактирования).
+async function persist() {
+  error.value = ''
+  if (!form.value.id) return create(true)
+  const { head, was, ops } = changes()
+  let result = { ok: true, status: 200, data: { version: original.version } }
+  if (ops.length) {
+    result = await saveLines(ops)
+    if (!result.ok) return result
+  }
+  if (Object.keys(head).length) result = await saveHead(head, was)
+  if (!result.ok) error.value = result.data?.detail || Object.values(fieldErrors(result.data))[0] || ''
+  return result
+}
+
+// Поле изменил коллега — выбрать, что оставить (по каждому полю).
+async function chooseConflicts(data) {
+  const labels = { comment: 'Комментарий', supplier_number: '№ накладной', supplier_date: 'Дата накладной', reason: 'Причина',
+    warehouse: 'Склад', target_warehouse: 'Склад получателя', counterparty: 'Поставщик', date: 'Дата', checklist: 'Список из файла' }
+  for (const [field, c] of Object.entries(data.conflicts)) {
+    const text = (v) => (v === null || v === '' ? '—' : typeof v === 'object' ? 'другой вариант' : String(v))
+    const mine = await new Promise((resolve) => {
+      $q.dialog({
+        title: `${labels[field] || field}: изменил ${data.updated_by || 'другой сотрудник'}`,
+        message: `Ваше значение: «${text(c.mine)}». У коллеги: «${text(c.theirs)}». Что оставить?`,
+        persistent: true,
+        ok: { label: 'Моё', color: 'primary', unelevated: true },
+        cancel: { label: 'Коллеги', color: 'primary', flat: true },
+      }).onOk(() => resolve(true)).onCancel(() => resolve(false))
+    })
+    original.head[field] = clone(c.theirs)
+    if (!mine) {
+      applying++
+      form.value[field] = clone(c.theirs)
+      await nextTick()
+      applying--
+    }
+  }
+  original.version = data.current?.version ?? original.version
+  editor.resolved()
+}
+
+// Строки изменили в другом окне: перечитать документ. Введённое здесь остаётся в черновике.
+async function conflictReload(message) {
+  $q.notify({ type: 'warning', multiLine: true, timeout: 10000, message:
+    `${message} Документ обновлён. Ваши несохранённые изменения остались на этом компьютере — их предложит восстановить `
+    + 'при следующем открытии документа.' })
+  await reload()
+}
+
+async function reload() {
+  const { ok, data } = await apiGet(`inventory/documents/${form.value.id}/`)
+  if (ok) await setDocument(data)
+}
+
+const editor = useEditor({
+  draftKey: () => `stockdoc:${form.value.id || `new-${form.value.kind}`}`,
+  lock: () => (form.value.kind === 'inventory' && form.value.id
+    ? { model: 'inventory.stockdocument', id: form.value.id } : null),
+  save: () => persist(),
+  draft: () => ({ form: { ...form.value, lines: form.value.lines.map(({ units, batches, ...l }) => l) }, original }),
+  reload,
+})
+const locked = computed(() => executed.value || editor.readonly.value)
+watch(form, () => {
+  if (!loading.value && !applying && !executed.value) editor.touch()
+}, { deep: true })
+
+function showHistory() {
+  $q.dialog({ component: HistoryDialog, componentProps: { model: 'inventory.stockdocument', id: form.value.id } })
+}
+
+// Сохранить сейчас (кнопка и действия, которым нужен сохранённый документ).
+async function save(silent = false, navigate = true) {
+  if (!form.value.id) {
+    busy.value = busy.value || 'save'
+    const { ok } = await create(navigate)
+    if (busy.value === 'save') busy.value = ''
+    if (ok && !silent) $q.notify({ type: 'positive', message: 'Черновик сохранён' })
+    return ok
+  }
+  busy.value = busy.value || 'save'
+  editor.touch()
+  const ok = await editor.flush()
+  if (busy.value === 'save') busy.value = ''
+  if (ok && !silent) $q.notify({ type: 'positive', message: 'Черновик сохранён' })
+  return ok
 }
 
 async function execute() {
@@ -545,7 +745,8 @@ async function execute() {
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось выполнить')
   $q.notify({ type: 'positive', message: 'Документ выполнен — остатки обновлены' })
   if (props.id === 'new') return router.replace(`/inventory/documents/${data.id}`)
-  applyDocument(data)
+  await editor.release()
+  await setDocument(data)
 }
 
 async function rollback() {
@@ -553,7 +754,7 @@ async function rollback() {
   const { ok, data } = await apiPost(`inventory/documents/${form.value.id}/rollback/`)
   busy.value = ''
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось откатить')
-  applyDocument(data)
+  await setDocument(data)
   $q.notify({ type: 'positive', message: 'Документ откачен — снова черновик' })
 }
 
@@ -582,6 +783,20 @@ function applyDocument(data) {
   }
 }
 
+// Документ с сервера: на экран, в «что было», единицы строк — одним запросом.
+async function setDocument(data) {
+  applying++
+  applyDocument(data)
+  remember(data)
+  if (data.status !== 'executed' && data.lines.length) {
+    const { data: units } = await apiGet(`inventory/documents/${data.id}/units/`)
+    for (const line of form.value.lines) if (units?.[line.item]?.length) line.units = units[line.item]
+  }
+  await nextTick()
+  applying--
+  editor.loaded(data.version)
+}
+
 const departments = ref([])
 onMounted(async () => {
   apiGet('inventory/departments/?active=true').then(({ data }) => (departments.value = data ?? []))
@@ -597,13 +812,23 @@ onMounted(async () => {
       target_warehouse: null, counterparty: null, supplier_number: '', supplier_date: null, reason: '', department: null, comment: '', lines: [], checklist: [] }
   } else {
     const { ok, data } = await apiGet(`inventory/documents/${props.id}/`)
-    if (ok) applyDocument(data)
-    // единицы строк черновика — полный список, чтобы можно было сменить
-    if (ok && !executed.value) for (const line of form.value.lines) {
-      const units = await unitsOf(line.item, line.item_name)
-      if (units.length) line.units = units
-    }
+    if (ok) await setDocument(data)
   }
   loading.value = false
+  if (!executed.value) await restoreDraft()
 })
+
+// Несохранённое с прошлого раза (вкладку закрыли, пропала связь) — предложить вернуть.
+async function restoreDraft() {
+  const draft = await editor.offerDraft((d) => d?.form && JSON.stringify(d.form.lines) !== JSON.stringify(
+    form.value.lines.map(({ units, batches, ...l }) => l)) || !same(d?.form?.comment, form.value.comment))
+  if (!draft) return
+  applying++
+  const units = Object.fromEntries(form.value.lines.map((l) => [l.item, l.units]))
+  form.value = { ...form.value, ...draft.form,
+    lines: draft.form.lines.map((l) => ({ ...l, units: units[l.item] || [{ item_unit: l.item_unit, unit_name: l.unit_name, ratio: '1' }], batches: [] })) }
+  original = draft.original
+  await nextTick()
+  applying--
+}
 </script>

@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
@@ -317,7 +317,7 @@ def without_barcode(queryset: QuerySet[Item]) -> QuerySet[Item]:
 
 
 @transaction.atomic
-def assign_barcodes(unit_ids: Iterable[Any]) -> list[dict[str, str]]:
+def assign_barcodes(unit_ids: Iterable[Any]) -> list[dict[str, Any]]:
     """Присвоить внутренние штрихкоды («20…», ensure_barcode) единицам товаров, у которых
     своего нет. Единицы со штрихкодом не меняются. Возвращает [{item_unit, barcode, new}]."""
     result = []
@@ -776,7 +776,14 @@ def removed_units(item: Item) -> QuerySet[ItemUnit]:
 
 
 def get_item_unit(pk: Any) -> ItemUnit | None:
-    return ItemUnit.objects.select_related("item__group", "unit").filter(pk=pk).first()
+    """Единица по id. Удалённая объединением ведёт к той, в которую её объединили (ADR-029)."""
+    units = ItemUnit.all_objects.select_related("item__group", "unit")
+    unit = units.filter(pk=pk).first()
+    seen: set[Any] = set()
+    while unit is not None and unit.is_deleted and unit.merged_into_id and unit.pk not in seen:
+        seen.add(unit.pk)
+        unit = units.filter(pk=unit.merged_into_id).first()
+    return unit if unit is not None and not unit.is_deleted else None
 
 
 def find_by_barcode(code: str) -> ItemUnit | None:
@@ -1263,7 +1270,7 @@ def merge_items(
     merge, keeper_plan = _merge_plan(main_id, item_ids, base_unit_id, units, exact, base_factors)
     changes: list[tuple[str, int]] = _merge_own(merge)
     for _receiver, result in items_merging.send(sender=Item, merge=merge):
-        changes.extend(list(result or []))
+        changes.extend(cast("list[tuple[str, int]]", result or []))
     summary = {
         "changes": [{"title": t, "count": c} for t, c in changes if c],
         "units": [
@@ -1293,6 +1300,8 @@ def merge_items(
                 ItemUnitBarcode.objects.create(item_unit=keeper, code=unit.barcode)
             unit.barcode = ""
             unit.save(update_fields=["barcode"])
+        unit.merged_into_id = keeper_id
+        unit.save(update_fields=["merged_into"])
         unit.delete()
     # Единицы могут меняться местами: «коробка» основной становится «блоком», а «коробкой»
     # становится единица дубля. Сохраняя по одной, база на миг увидела бы две одинаковые

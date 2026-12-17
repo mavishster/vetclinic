@@ -18,8 +18,10 @@ from rest_framework.response import Response
 from billing import services as billing
 from catalog import services as catalog
 from clients.models import Pet
+from core import locks
 from core import services as core
 from core.api.directories import DirectoryViewSet
+from core.api.mixins import Locked, VersionedUpdateMixin, locked_response
 from core.api.permissions import can_view_cost, requires
 from core.excel import xlsx_response
 from core.models import PrintTemplate
@@ -192,6 +194,12 @@ class TextTemplateViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
         )
 
 
+def _tab(request: Any) -> str:
+    """Вкладка страницы — для блокировки правки (ADR-029)."""
+    data = getattr(request, "data", None)
+    return str(data.get("tab") or "") if isinstance(data, dict) else ""
+
+
 class VisitSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
     diagnoses = VisitDiagnosisSerializer(many=True, required=False)
     prescriptions = PrescriptionSerializer(many=True, read_only=True)
@@ -225,7 +233,7 @@ class VisitSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
             "recommendations_html", "next_visit_date", "diagnoses", "items", "preventions",
             "prevention_suggestions",
             "prescriptions", "margin",
-            "created_at", "updated_at",
+            "created_at", "updated_at", "version",
         ]  # fmt: skip
         read_only_fields = ["lab_code", "pet", "client", "appointment"]
 
@@ -250,9 +258,11 @@ class VisitSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
             setattr(instance, field, value)
         pairs = [(d["diagnosis"], d["kind"]) for d in diagnoses] if diagnoses is not None else None
         try:
-            return services.save_visit(instance, pairs)
+            return services.save_visit(instance, pairs, _tab(self.context.get("request")))
         except services.MedicalError as error:
             raise ValidationError({"non_field_errors": [str(error)]}) from error
+        except locks.LockError as error:
+            raise Locked(str(error)) from error
 
 
 class VisitPagination(PageNumberPagination):
@@ -260,7 +270,7 @@ class VisitPagination(PageNumberPagination):
     page_size_query_param = "page_size"
 
 
-class VisitViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
+class VisitViewSet(VersionedUpdateMixin, viewsets.ModelViewSet):  # type: ignore[type-arg]
     """Записи медкарты. Фильтры: ?pet=, ?client=, ?doctor=, ?search= (кличка, владелец).
 
     Новая запись: POST {"pet": id} или POST /from-appointment/ {"appointment": id}.
@@ -269,6 +279,10 @@ class VisitViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
     serializer_class = VisitSerializer
     pagination_class = VisitPagination
     queryset = Visit.objects.all()
+
+    def check_lock(self, instance: Visit, tab: str) -> None:
+        """Приём правит один человек за раз (ADR-029): врач или регистратор под диктовку."""
+        locks.require_lock(instance, self.request.user, tab)  # type: ignore[arg-type]
 
     def get_queryset(self) -> QuerySet[Visit]:
         queryset = Visit.objects.select_related(
@@ -393,9 +407,11 @@ class VisitViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
         rows = PrescriptionSerializer(data=request.data.get("rows") or [], many=True)
         rows.is_valid(raise_exception=True)
         try:
-            services.save_prescriptions(visit, list(rows.validated_data))
+            services.save_prescriptions(visit, list(rows.validated_data), _tab(request))
         except services.MedicalError as error:
             raise self._error(error) from error
+        except locks.LockError as error:
+            return locked_response(error)
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["get"], url_path="print-prescriptions")

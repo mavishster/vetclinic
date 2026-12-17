@@ -230,6 +230,17 @@ class ItemUnit(BaseModel):
     price_max = MoneyField("максимальная цена", null=True, blank=True)
     rounding = MoneyField("округлять до", default=Decimal("0.01"))
     barcode = models.CharField("штрихкод", max_length=50, blank=True, db_index=True)
+    # Единица удалена объединением позиций и стала этой (ADR-029): старые ссылки
+    # с открытых страниц переводятся сюда, а не дают ошибку «объект не существует».
+    merged_into = models.ForeignKey(
+        "self",
+        verbose_name="объединена в",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="+",
+    )
 
     class Meta:
         default_permissions = ()  # часть карточки товара

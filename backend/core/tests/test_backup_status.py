@@ -14,7 +14,7 @@ def stamp(hours_ago: float) -> str:
 
 
 @pytest.fixture
-def backups(tmp_path, settings):
+def backups(tmp_path, settings, db):
     settings.BACKUP_DIR = tmp_path
     return tmp_path
 

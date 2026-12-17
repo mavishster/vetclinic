@@ -9,7 +9,7 @@ from django.conf import settings
 from django.db import models
 
 from core.fields import QuantityField
-from core.models import BaseModel, ClinicScopedModel, Directory
+from core.models import BaseModel, ClinicScopedModel, Directory, LineModel
 
 
 class Diagnosis(Directory):
@@ -76,8 +76,19 @@ class Visit(ClinicScopedModel):
     def __str__(self) -> str:
         return f"{self.date:%d.%m.%Y} — {self.pet}"
 
+    def change_stamp(self) -> str:
+        """Отметка изменений приёма (ADR-029): версия записи и последние изменения назначений
+        (они сохраняются отдельно) — по ней страница просмотра понимает, что пора обновиться."""
+        last = (
+            Prescription.history.filter(visit_id=self.pk)
+            .order_by("-history_id")
+            .values_list("history_id", flat=True)
+            .first()
+        )
+        return f"{self.version}.{last or 0}"
 
-class VisitDiagnosis(models.Model):
+
+class VisitDiagnosis(LineModel):
     class Kind(models.TextChoices):
         PRELIMINARY = "preliminary", "предварительный"
         FINAL = "final", "окончательный"
@@ -96,7 +107,7 @@ class VisitDiagnosis(models.Model):
         return f"{self.diagnosis} ({self.get_kind_display()})"
 
 
-class VisitItem(models.Model):
+class VisitItem(LineModel):
     """Позиция прайса, отмеченная в тексте медкарты через «@» — потом одной кнопкой в счёт."""
 
     class Section(models.TextChoices):
@@ -243,7 +254,7 @@ class TextTemplate(BaseModel):
         return self.name
 
 
-class Prescription(models.Model):
+class Prescription(LineModel):
     """Назначение в записи медкарты: препарат, доза, способ, кратность, длительность.
 
     Препарат — из прайса (item) или просто названием, если его в прайсе нет.

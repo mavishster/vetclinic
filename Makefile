@@ -1,7 +1,7 @@
 # Частые команды. Всё выполняется внутри контейнеров — на компьютере нужен только Docker.
 
 .PHONY: up down logs shell migrate migrations superuser test lint check ping-worker \
-	prod-up prod-down prod-logs prod-admin prod-update backup backup-check restore secret
+	prod-up prod-down prod-logs prod-admin prod-update backup backup-check restore restore-at secret
 
 up:            ## Запустить систему
 	@test -f .env || cp .env.example .env
@@ -78,6 +78,18 @@ restore:       ## Сервер: восстановить из копии (make r
 	$(PROD) stop backend worker
 	$(PROD) exec backup sh /scripts/restore.sh "$(FILE)"
 	$(PROD) start backend worker
+
+restore-at:    ## Сервер: вернуть базу на момент (make restore-at TIME="2026-12-15 17:40:00")
+	@test -n "$(TIME)" || (echo 'Укажите момент: make restore-at TIME="2026-12-15 17:40:00"' && false)
+	@echo "ВНИМАНИЕ: база вернётся к $(TIME); всё, что внесено позже, пропадёт во ВСЕЙ системе."
+	@echo "Текущая база сохранится в папке копий (before-restore-…). Через 15 секунд начну (Ctrl+C — отмена)…" && sleep 15
+	$(PROD) stop backend worker backup
+	$(PROD) stop db
+	$(PROD) run --rm --no-deps --entrypoint sh db /scripts/restore-at.sh "$(TIME)"
+	$(PROD) up -d db
+	$(PROD) exec db sh /scripts/restore-finish.sh
+	$(PROD) start backend worker backup
+	$(PROD) restart web
 
 secret:        ## Сгенерировать ключ для DJANGO_SECRET_KEY
 	@python3 -c "import secrets; print(secrets.token_urlsafe(50))" 2>/dev/null || docker run --rm python:3.12-slim python -c "import secrets; print(secrets.token_urlsafe(50))"

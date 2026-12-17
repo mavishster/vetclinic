@@ -106,3 +106,24 @@ def test_merge_still_refuses_real_mismatch(db) -> None:
                 {"item_unit": dup.units.get(unit=upak).pk, "unit": upak.pk, "ratio": D("1")},
             ],
         )  # fmt: skip
+
+
+def test_merged_unit_leads_to_its_keeper(db) -> None:
+    """ADR-029: строка открытой страницы со ссылкой на удалённую объединением единицу
+    не ломает сохранение — единица ведёт к той, в которую её объединили."""
+    group = ItemGroup.objects.get(name="Препараты")
+    fl = Unit.objects.get_or_create(name="фл.")[0]
+    main = catalog.save_item(Item(kind=Kind.GOODS, name="Мелоксивет фл. 10 мл", group=group, base_unit=fl),
+                             [{"unit": fl, "price": D("10")}])  # fmt: skip
+    dup = catalog.save_item(Item(kind=Kind.GOODS, name="Мелоксивет 10мл", group=group, base_unit=fl),
+                            [{"unit": fl, "price": D("10")}])  # fmt: skip
+    old = dup.units.get()
+
+    catalog.merge_items(
+        main.pk, [main.pk, dup.pk], main.name, fl.pk,
+        [{"item_unit": main.units.get().pk, "unit": fl.pk, "ratio": D("1")},
+         {"item_unit": old.pk, "unit": fl.pk, "ratio": D("1")}],
+        dry_run=False,
+    )  # fmt: skip
+
+    assert catalog.get_item_unit(old.pk) == main.units.get()

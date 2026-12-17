@@ -674,3 +674,93 @@ class PreventionReportAccess(models.Model):
 
     def __str__(self) -> str:
         return str(self._meta.verbose_name_plural)
+
+
+# --- Сохранность введённых данных (ADR-029) -----------------------------------------
+
+
+class LineModel(models.Model):
+    """Основа строк документов: версия и журнал изменений (ADR-029).
+
+    Строки пишутся только через core.lines.sync_lines(): меняются лишь изменённые строки,
+    версия защищает от затирания чужой правки, журнал хранит каждое изменение и удаление.
+    id строк остаются прежними (не UUID): так проведение и отчёты не затрагиваются.
+    """
+
+    version = models.PositiveIntegerField("версия", default=1, editable=False)
+
+    history = HistoricalRecords(inherit=True, get_user=_history_user)
+
+    class Meta:
+        abstract = True
+
+
+class EditLock(models.Model):
+    """Блокировка правки (ADR-029): запись правит один человек за раз.
+
+    Держится, только пока человек вводит: живая, если последний сигнал не старше
+    LOCK_IDLE_SECONDS. Протухшая не мешает — следующий захват её перезаписывает.
+    Служебная таблица узла (как DocumentCounter): не синхронизируется, без журнала аудита.
+    """
+
+    content_type = models.ForeignKey(
+        "contenttypes.ContentType", on_delete=models.CASCADE, related_name="+"
+    )
+    object_id = models.UUIDField()
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    tab = models.CharField("вкладка", max_length=64)
+    acquired_at = models.DateTimeField("взята")
+    heartbeat_at = models.DateTimeField("последний ввод")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="просит правку",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+
+    class Meta:
+        verbose_name = "блокировка правки"
+        verbose_name_plural = "блокировки правки"
+        default_permissions = ()
+        permissions = [("force_unlock", "Снимать чужую блокировку правки")]
+        constraints = [
+            models.UniqueConstraint(fields=["content_type", "object_id"], name="core_editlock_one")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.content_type}:{self.object_id} — {self.user}"
+
+
+class RejectedWrite(models.Model):
+    """Отклонённое сохранение (ADR-029): что прислали и что ответил сервер.
+
+    Пишет core.middleware.RejectedWriteMiddleware; хранится REJECTED_KEEP_DAYS дней.
+    Если сохранение не прошло, введённое можно достать отсюда.
+    """
+
+    created_at = models.DateTimeField("когда", auto_now_add=True, db_index=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="кто",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    method = models.CharField("метод", max_length=10)
+    path = models.CharField("адрес", max_length=500)
+    status = models.PositiveSmallIntegerField("ответ")
+    request_body = models.JSONField("прислано", null=True, blank=True)
+    response_body = models.JSONField("ответ сервера", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "отклонённое сохранение"
+        verbose_name_plural = "отклонённые сохранения"
+        default_permissions = ()
+        permissions = [("view_rejected_writes", "Смотреть отклонённые сохранения")]
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.created_at:%d.%m %H:%M} {self.method} {self.path} → {self.status}"

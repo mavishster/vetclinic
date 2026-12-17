@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from core.api import attachments, auth, clinic, roles, views
+from core.api import attachments, auth, clinic, history, locks, roles, views
 from core.api.printing import PrintTemplateViewSet
 
 router = DefaultRouter()
@@ -23,5 +23,7 @@ urlpatterns = [
     path("clinic/", clinic.ClinicView.as_view(), name="core-clinic"),
     path("clinic/logo/", clinic.ClinicLogoView.as_view(), name="core-clinic-logo"),
     path("backup-status/", views.backup_status, name="core-backup-status"),
+    path("locks/", locks.LockView.as_view(), name="core-locks"),
+    path("history/", history.HistoryView.as_view(), name="core-history"),
     *router.urls,
 ]
