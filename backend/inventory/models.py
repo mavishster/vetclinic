@@ -256,7 +256,9 @@ class StockLine(LineModel):
         blank=True,
         related_name="+",
     )
-    position = models.PositiveSmallIntegerField(default=0)
+    # Порядок строк: больше — выше. Последняя добавленная (или отсканированная) — первой,
+    # и после перезагрузки тоже (core.lines: новая строка и «наверх» получают следующий номер).
+    position = models.PositiveIntegerField(default=0)
     # Строка списка из файла, из которой появилась эта строка (номер строки в файле).
     checklist_row = models.PositiveIntegerField("строка файла", null=True, blank=True)
 
@@ -264,7 +266,7 @@ class StockLine(LineModel):
         verbose_name = "строка складского документа"
         verbose_name_plural = "строки складских документов"
         default_permissions = ()  # часть документа
-        ordering = ["position", "id"]
+        ordering = ["-position", "-id"]
 
     def __str__(self) -> str:
         return f"{self.item} × {self.quantity}"

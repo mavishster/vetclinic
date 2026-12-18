@@ -5,6 +5,10 @@
     {"op": "add", "key": "tmp-1", ...поля}                  — новая строка
     {"op": "update", "id": 12, "version": 3, ...изменённые}  — изменить строку
     {"op": "delete", "id": 13, "version": 1}                 — удалить строку
+    {"op": "update", "id": 12, "version": 3, "top": true}    — поднять строку наверх
+
+Новая строка и «top» получают следующий номер порядка (position) в порядке операций:
+у документов, где строки показываются «больше — выше» (склад), это верх списка.
 
 Меняются только эти строки. Строку, которую с тех пор изменил или удалил другой,
 функция не трогает и возвращает как конфликт; остальные операции применяются, а
@@ -78,7 +82,7 @@ def sync_lines(
 
     for op in ops:
         kind = op.get("op")
-        data = {k: v for k, v in op.items() if k not in ("op", "id", "version", "key")}
+        data = {k: v for k, v in op.items() if k not in ("op", "id", "version", "key", "top")}
         if kind == "add":
             line = build(data, None)
             setattr(line, fk_name, parent)
@@ -102,7 +106,10 @@ def sync_lines(
             line.pk = current.pk
             setattr(line, fk_name, parent)
             line.version = current.version + 1  # type: ignore[attr-defined]
-            if hasattr(line, "position") and "position" not in data:
+            if hasattr(line, "position") and op.get("top"):
+                line.position = position
+                position += 1
+            elif hasattr(line, "position") and "position" not in data:
                 line.position = current.position
             line.save()
         else:

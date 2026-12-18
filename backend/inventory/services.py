@@ -309,9 +309,9 @@ def save_document(
         return document
     document.lines.all().delete()  # удаление каждой строки попадает в её журнал
     rows = []
-    for position, data in enumerate(lines):
+    for index, data in enumerate(lines):
         line = _build_line(document, data)
-        line.position = position
+        line.position = len(lines) - 1 - index  # первая в списке — сверху (больше — выше)
         rows.append(line)
     bulk_create_with_history(rows, StockLine)
     return document

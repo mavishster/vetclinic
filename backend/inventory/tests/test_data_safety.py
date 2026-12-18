@@ -168,3 +168,66 @@ def test_line_errors_are_readable_and_kept(desk: APIClient) -> None:
     assert response.status_code == 400
     assert "не может быть отрицательным" in response.json()["non_field_errors"][0]
     assert RejectedWrite.objects.get().request_body["ops"][0]["quantity"] == "-1"
+
+
+def _order(doc: dict[str, Any], client: APIClient) -> list[str]:
+    """Названия строк в том порядке, в каком их покажет страница после перезагрузки."""
+    return [line["item_name"] for line in client.get(f"{URL}{doc['id']}/").json()["lines"]]
+
+
+def test_last_added_line_stays_on_top_after_reload(desk: APIClient) -> None:
+    """Добавленное последним — первой строкой и после перезагрузки (18.12: Мелоксивет
+    «уехал» вниз списка из 242 строк)."""
+    a, b, c = _drug("Анальгин"), _drug("Бутомидор"), _drug("Цефтриаксон")
+    doc = _doc(desk)
+    unit = lambda item: str(item.units.get().pk)  # noqa: E731
+    _lines(desk, doc, [{"op": "add", "key": "k1", "item_unit": unit(a), "quantity": "1"}])
+    # Два новых за одно сохранение: страница шлёт снизу вверх, верхняя — последней.
+    _lines(desk, doc, [
+        {"op": "add", "key": "k2", "item_unit": unit(b), "quantity": "1"},
+        {"op": "add", "key": "k3", "item_unit": unit(c), "quantity": "1"},
+    ])  # fmt: skip
+    assert _order(doc, desk) == ["Цефтриаксон", "Бутомидор", "Анальгин"]
+
+    # Отсканировали Анальгин ещё раз — строка поднялась наверх и там остаётся.
+    line = StockLine.objects.get(document_id=doc["id"], item=a)
+    response = _lines(
+        desk, doc, [{"op": "update", "id": line.pk, "version": 1, "quantity": "2", "top": True}]
+    )
+    assert response.status_code == 200
+    assert _order(doc, desk) == ["Анальгин", "Цефтриаксон", "Бутомидор"]
+
+
+def test_whole_list_keeps_its_order(desk: APIClient) -> None:
+    """Строки целиком (создание, «заполнить остатками»): первая в списке — сверху."""
+    a, b = _drug("Анальгин"), _drug("Бутомидор")
+    warehouse = str(Warehouse.objects.get(name="Основной склад").pk)
+    doc = desk.post(URL, {"kind": "inventory", "warehouse": warehouse, "lines": [
+        {"item_unit": str(a.units.get().pk), "quantity": "1"},
+        {"item_unit": str(b.units.get().pk), "quantity": "1"},
+    ]}, format="json").json()  # fmt: skip
+    assert _order(doc, desk) == ["Анальгин", "Бутомидор"]
+
+
+def test_migration_puts_newest_lines_on_top(desk: APIClient) -> None:
+    """Перенумерация 0016: старые строки — как стояли (номер 0 был сверху), добавленные
+    по одной после 17.12 (были внизу) — наверх, самая поздняя первой."""
+    import importlib
+
+    from django.apps import apps
+
+    migration = importlib.import_module("inventory.migrations.0016_lines_newest_first")
+    a, b, c, d = (_drug(n) for n in ("Анальгин", "Бутомидор", "Цефтриаксон", "Догферон"))
+    doc = _doc(desk)
+    unit = lambda item: str(item.units.get().pk)  # noqa: E731
+    for i, item in enumerate((a, b, c, d)):
+        _lines(desk, doc, [{"op": "add", "key": f"k{i}", "item_unit": unit(item), "quantity": "1"}])
+    lines = {line.item_id: line for line in StockLine.objects.filter(document_id=doc["id"])}
+    # До 17.12: Анальгин и Бутомидор записаны целиком (Бутомидор был сверху, номер 0), без журнала.
+    StockLine.history.filter(id__in=[lines[a.pk].pk, lines[b.pk].pk]).delete()
+    for item, position in ((b, 0), (a, 1), (c, 2), (d, 3)):  # старый порядок «меньше — выше»
+        StockLine.objects.filter(pk=lines[item.pk].pk).update(position=position)
+
+    migration.newest_first(apps, None)
+
+    assert _order(doc, desk) == ["Догферон", "Цефтриаксон", "Бутомидор", "Анальгин"]

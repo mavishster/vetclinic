@@ -240,6 +240,9 @@ export function useEditor(opts) {
     if (!dirty) return true
     if (!(await ensureLock())) return false
     saving = (async () => {
+      // Новый документ сохраняется впервые — ключ черновика сменится («new-…» → id):
+      // старый тоже удалить, иначе при следующем «Создать» предложит восстановить.
+      const keyBefore = draftKey()
       dirty = false
       status.value = 'saving'
       markPending()
@@ -251,8 +254,8 @@ export function useEditor(opts) {
         failingSince.value = null
         clearTimeout(retryTimer)
         if (!dirty) {
-          const key = draftKey()
-          if (key) await dropDraft(key)
+          clearTimeout(draftTimer)
+          for (const key of new Set([keyBefore, draftKey()])) if (key) await dropDraft(key)
         }
         return true
       }

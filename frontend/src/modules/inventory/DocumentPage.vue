@@ -267,9 +267,14 @@ async function unitsOf(itemId) {
 }
 
 // Отсканированное или только что добавленное — первой строкой: не листать вниз.
+// Сохранённая строка поднимается и на сервере (операция «top»), чтобы после перезагрузки
+// осталась сверху.
 function toTop(line) {
   const index = form.value.lines.indexOf(line)
-  if (index > 0) form.value.lines.unshift(...form.value.lines.splice(index, 1))
+  if (index > 0) {
+    form.value.lines.unshift(...form.value.lines.splice(index, 1))
+    if (line.id) line._top = true
+  }
 }
 
 // --- Сканер: товар по штрихкоду, партия — по сроку и серии (ADR-025) ----------------
@@ -567,7 +572,9 @@ function changes() {
   }
   const ops = []
   const present = new Set()
-  for (const line of form.value.lines) {
+  // Снизу вверх: новые строки и поднятые наверх получают номера порядка по возрастанию,
+  // и верхняя на экране — самый большой (на сервере «больше — выше»).
+  for (const line of [...form.value.lines].reverse()) {
     const values = lineValues(line)
     if (!line.id) {
       line._key ||= `k${++keySeq}`
@@ -578,6 +585,7 @@ function changes() {
     const stored = original.lines[String(line.id)]
     if (!stored) continue
     const changed = Object.fromEntries(LINE_FIELDS.filter((f) => !same(values[f], stored[f])).map((f) => [f, values[f]]))
+    if (line._top) changed.top = true
     if (Object.keys(changed).length) ops.push({ op: 'update', id: line.id, version: stored.version, ...changed })
   }
   for (const [id, stored] of Object.entries(original.lines)) {
@@ -620,6 +628,7 @@ async function saveLines(ops) {
     if (line) {
       applying++
       Object.assign(line, { id: saved.id, version: saved.version })
+      if (op.top) delete line._top
       // Единица, удалённая объединением позиций, — сервер перевёл строку на основную.
       if (line.item_unit === sent.item_unit && saved.item_unit !== sent.item_unit) {
         line.item_unit = saved.item_unit
