@@ -17,11 +17,15 @@ class BillingConfig(AppConfig):
 
         document_executed.connect(use_advance, sender=Invoice, dispatch_uid="billing_use_advance")
 
-        from core.events import items_merging
+        from core.events import items_merging, units_removing
 
         items_merging.connect(
             lambda sender, merge, **kw: services.merge_items(merge),
             weak=False, dispatch_uid="billing_merge_items",
+        )  # fmt: skip
+        units_removing.connect(
+            lambda sender, units, **kw: services.units_in_drafts(units),
+            weak=False, dispatch_uid="billing_units_removing",
         )  # fmt: skip
 
         register_kind(

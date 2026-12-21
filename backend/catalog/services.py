@@ -136,6 +136,22 @@ def _has_quantities(item: Item) -> bool:
 
 
 @transaction.atomic
+def _check_units_unused(units: list[ItemUnit]) -> None:
+    """Убрать единицу из карточки можно, только если она не выбрана в черновиках."""
+    from core.events import units_removing
+
+    used: list[str] = []
+    for _receiver, result in units_removing.send(sender=ItemUnit, units=units):
+        used.extend(cast("list[str]", result or []))
+    if used:
+        names = ", ".join(sorted({f"«{u.unit.name}»" for u in units}))
+        shown = "; ".join(used[:5]) + (f" и ещё {len(used) - 5}" if len(used) > 5 else "")
+        raise CatalogError(
+            f"Единицу {names} нельзя убрать: она выбрана в черновиках — {shown}. "
+            "Смените там единицу или удалите строку, потом уберите единицу из карточки."
+        )
+
+
 def save_item(item: Item, units: list[UnitData] | None = None) -> Item:
     """Сохранить товар или услугу вместе с единицами (если переданы).
 
@@ -205,9 +221,11 @@ def save_item(item: Item, units: list[UnitData] | None = None) -> Item:
         if current is not None:
             matched[position] = current
     kept: set[str] = {str(u.pk) for u in matched.values()}
-    for key, stored in existing.items():
-        if key not in kept:
-            stored.delete()
+    removed = [stored for key, stored in existing.items() if key not in kept]
+    if removed:
+        _check_units_unused(removed)
+    for stored in removed:
+        stored.delete()
 
     for position, data in enumerate(units):
         unit = matched.get(position) or ItemUnit(item=item)
@@ -784,6 +802,13 @@ def get_item_unit(pk: Any) -> ItemUnit | None:
         seen.add(unit.pk)
         unit = units.filter(pk=unit.merged_into_id).first()
     return unit if unit is not None and not unit.is_deleted else None
+
+
+def removed_item_unit(pk: Any) -> ItemUnit | None:
+    """Единица, убранная из карточки (не объединением) — чтобы назвать её в ошибке."""
+    return (
+        ItemUnit.all_objects.select_related("item", "unit").filter(pk=pk, is_deleted=True).first()
+    )
 
 
 def find_by_barcode(code: str) -> ItemUnit | None:

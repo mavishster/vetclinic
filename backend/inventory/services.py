@@ -240,8 +240,15 @@ def _build_line(document: StockDocument, data: Any, line: StockLine | None = Non
     Единица, удалённая объединением позиций, переводится на ту, в которую её объединили
     (catalog.get_item_unit, ADR-029).
     """
-    unit = catalog.get_item_unit(getattr(data.get("item_unit"), "pk", data.get("item_unit")))
+    unit_id = getattr(data.get("item_unit"), "pk", data.get("item_unit"))
+    unit = catalog.get_item_unit(unit_id)
     if unit is None:
+        removed = catalog.removed_item_unit(unit_id) if unit_id else None
+        if removed is not None:
+            raise StockError(
+                f"«{removed.item.name}»: единицу «{removed.unit.name}» убрали из карточки — "
+                "выберите в этой строке другую единицу или удалите строку."
+            )
         raise StockError("В строке не выбран товар.")
     if unit.item.kind != Kind.GOODS:
         raise StockError(f"«{unit.item}» — не товар: услуги и комбинации на складе не учитываются.")
@@ -1174,6 +1181,31 @@ def merge_items(merge: Any) -> list[tuple[str, int]]:
     ):
         result.append((title, _merge_limits(model, key, field, merge)))
     return result
+
+
+def units_in_drafts(units: list[Any]) -> list[str]:
+    """Где убираемые из карточки единицы стоят в черновиках склада (core.events.units_removing):
+    строки документов и строки списков из файла в инвентаризациях."""
+    ids = {str(u.pk) for u in units}
+    used = [
+        f"{line.document.number}: «{line.item.name}» {format(line.quantity.normalize(), 'f')} "
+        f"{line.item_unit.unit.name}"
+        for line in StockLine.objects.filter(
+            item_unit_id__in=ids, document__status=StockDocument.Status.DRAFT,
+            document__is_deleted=False,
+        ).select_related("document", "item", "item_unit__unit")
+    ]  # fmt: skip
+    drafts = StockDocument.objects.filter(
+        kind=StockDocument.Kind.INVENTORY, status=StockDocument.Status.DRAFT
+    ).exclude(checklist=[])
+    for document in drafts:
+        for row in document.checklist or []:
+            if str(row.get("item_unit") or "") in ids:
+                used.append(
+                    f"{document.number}, список из файла: строка {row.get('row')} "
+                    f"«{row.get('name')}»"
+                )
+    return used
 
 
 def _merge_checklists(merge: Any) -> int:

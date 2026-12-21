@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
 from catalog import services as catalog
-from catalog.models import Item, ItemGroup, Kind, Unit
+from catalog.models import Item, ItemGroup, ItemUnit, Kind, Unit
 from core.models import RejectedWrite
 from inventory.models import StockLine, Warehouse
 
@@ -231,3 +231,35 @@ def test_migration_puts_newest_lines_on_top(desk: APIClient) -> None:
     migration.newest_first(apps, None)
 
     assert _order(doc, desk) == ["Догферон", "Цефтриаксон", "Бутомидор", "Анальгин"]
+
+
+def test_unit_used_in_draft_cannot_be_removed_from_card(desk: APIClient) -> None:
+    """21.12: из карточки убрали «упак.», выбранную в строке инвентаризации, — после этого
+    не сохранялась вся инвентаризация. Теперь убрать такую единицу нельзя, и сказано где."""
+    fl = Unit.objects.get_or_create(name="фл.")[0]
+    pack = Unit.objects.get_or_create(name="упак.")[0]
+    group = ItemGroup.objects.get(name="Препараты")
+    item = catalog.save_item(
+        Item(kind=Kind.GOODS, name="Миртацен", group=group, base_unit=fl),
+        [{"unit": fl, "price": D("10")}, {"unit": pack, "ratio": D("10"), "price": D("90")}],
+    )
+    pack_unit = item.units.get(unit=pack)
+    doc = _doc(desk)
+    _lines(desk, doc, [{"op": "add", "key": "k1", "item_unit": str(pack_unit.pk), "quantity": "2"}])
+
+    with pytest.raises(catalog.CatalogError, match="«упак.» нельзя убрать.*K1-.*Миртацен"):
+        catalog.save_item(item, [{"id": item.units.get(unit=fl).pk, "unit": fl, "price": D("10")}])
+    assert item.units.filter(unit=pack).exists()
+
+
+def test_line_with_removed_unit_names_the_item(desk: APIClient) -> None:
+    """Если единицу всё же убрали (до исправления), ошибка называет товар и что сделать."""
+    item = _drug("Миртацен")
+    unit = item.units.get()
+    doc = _doc(desk)
+    ItemUnit.objects.filter(pk=unit.pk).update(is_deleted=True)
+    response = _lines(
+        desk, doc, [{"op": "add", "key": "k1", "item_unit": str(unit.pk), "quantity": "2"}]
+    )
+    assert response.status_code == 400
+    assert "«Миртацен»: единицу «фл.» убрали из карточки" in str(response.json())

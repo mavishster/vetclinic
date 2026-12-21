@@ -1121,6 +1121,16 @@ def margin_text(margin: Margin) -> dict[str, Any]:
 # --- Объединение позиций прайса (ADR-026) -------------------------------------------
 
 
+def units_in_drafts(units: list[Any]) -> list[str]:
+    """Где убираемые из карточки единицы стоят в черновиках счетов (core.events.units_removing)."""
+    return [
+        f"счёт {line.invoice.number}: «{line.item.name}»"
+        for line in InvoiceLine.objects.filter(
+            item_unit__in=units, invoice__status=Invoice.Status.DRAFT, invoice__is_deleted=False
+        ).select_related("invoice", "item")
+    ]
+
+
 def merge_items(merge: Any) -> list[tuple[str, int]]:
     """Строки счетов — на основную позицию. Количество в единице строки и суммы не меняются
     (та же упаковка), количество в единицах учёта пересчитывается."""
