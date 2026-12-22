@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.auth import update_session_auth_hash
 from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -30,6 +31,7 @@ def me(request: Request) -> Response:
             "short_name": user.short_name,
             "is_superuser": user.is_superuser,
             "has_pin": user.has_pin,
+            "must_change_password": user.must_change_password,
             "clinic": services.current_clinic().name,
             "clinic_logo": services.clinic_logo_version(),
             "permissions": sorted(user.get_all_permissions()),
@@ -79,3 +81,26 @@ def set_my_pin(request: Request) -> Response:
     except services.PinError as error:
         return Response({"pin": [str(error)]}, status=400)
     return Response({"has_pin": True})
+
+
+class ChangePasswordSerializer(serializers.Serializer):  # type: ignore[type-arg]
+    password = serializers.CharField(label="Текущий пароль")
+    new_password = serializers.CharField(label="Новый пароль")
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def change_my_password(request: Request) -> Response:
+    """Сотрудник сам меняет свой пароль; сессия остаётся открытой."""
+    data = ChangePasswordSerializer(data=request.data)
+    data.is_valid(raise_exception=True)
+    user: User = request.user  # type: ignore[assignment]
+    try:
+        services.change_own_password(
+            user, data.validated_data["password"], data.validated_data["new_password"]
+        )
+    except services.UserError as error:
+        field = "password" if "текущий" in str(error).lower() else "new_password"
+        return Response({field: [str(error)]}, status=400)
+    update_session_auth_hash(request, user)
+    return Response({"must_change_password": False})

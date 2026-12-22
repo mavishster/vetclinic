@@ -42,6 +42,8 @@ class User(AbstractUser):
 
     # ПИН для подтверждения операций (ADR-014). Хранится только хеш.
     pin_hash = models.CharField("ПИН (хеш)", max_length=128, blank=True, editable=False)
+    # Пароль задал администратор (выдан на бумажке) — при входе система просит заменить на свой.
+    must_change_password = models.BooleanField("сменить пароль при входе", default=False)
     pin_failed_attempts = models.PositiveSmallIntegerField(default=0, editable=False)
     pin_locked_until = models.DateTimeField(null=True, blank=True, editable=False)
 

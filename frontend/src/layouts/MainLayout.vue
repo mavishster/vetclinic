@@ -17,7 +17,7 @@
             <q-list style="min-width: 200px">
               <q-item clickable v-close-popup to="/profile">
                 <q-item-section avatar><q-icon name="person" /></q-item-section>
-                <q-item-section>Профиль и ПИН</q-item-section>
+                <q-item-section>Профиль, пароль и ПИН</q-item-section>
               </q-item>
               <q-separator />
               <q-item clickable v-close-popup @click="onLogout">
@@ -79,12 +79,26 @@
     <q-page-container>
       <!-- key: разные экраны на одном компоненте (справочники) пересоздаются при переходе -->
       <router-view :key="$route.path" />
+      <!-- Пароль выдал администратор — сначала свой пароль, потом работа. -->
+      <q-dialog :model-value="!!session.user?.must_change_password" persistent>
+        <q-card style="width: 420px; max-width: 95vw">
+          <q-card-section>
+            <div class="text-h6">Придумайте свой пароль</div>
+            <div class="text-body2 text-grey-8 q-mt-xs">
+              Вы вошли с паролем, который вам выдали. Замените его на свой — его будете знать только вы.
+            </div>
+          </q-card-section>
+          <q-card-section class="q-pt-none"><ChangePasswordForm first /></q-card-section>
+          <q-card-actions align="right"><q-btn flat no-caps label="Выйти" @click="onLogout" /></q-card-actions>
+        </q-card>
+      </q-dialog>
     </q-page-container>
   </q-layout>
 </template>
 
 <script setup>
 import TasksBell from '@/modules/inpatient/TasksBell.vue'
+import ChangePasswordForm from '@/modules/core/ChangePasswordForm.vue'
 import DepartmentAlertsBell from '@/modules/inventory/DepartmentAlertsBell.vue'
 import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { pendingEditors } from '@/composables/useEditor'

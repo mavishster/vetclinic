@@ -28,6 +28,15 @@
       </q-card-section>
     </q-card>
 
+    <q-card flat bordered class="q-mb-md">
+      <q-card-section>
+        <div class="text-subtitle1">Пароль для входа</div>
+      </q-card-section>
+      <q-card-section class="q-pt-none">
+        <ChangePasswordForm />
+      </q-card-section>
+    </q-card>
+
     <q-card flat bordered>
       <q-card-section>
         <div class="text-subtitle1">ПИН для подтверждения операций</div>
@@ -70,6 +79,7 @@ import { useQuasar } from 'quasar'
 import { apiPatch, apiPost, fieldErrors } from '@/api'
 import { loadMe, session } from '@/session'
 import { applyUiSettings, DEFAULT_PRIMARY, PALETTE } from '@/theme'
+import ChangePasswordForm from './ChangePasswordForm.vue'
 
 const $q = useQuasar()
 const form = reactive({ password: '', pin: '', pinRepeat: '' })

@@ -895,6 +895,18 @@ def _check_password(password: str, user: User) -> None:
         raise UserError(" ".join(error.messages)) from error
 
 
+def change_own_password(user: User, current: str, new: str) -> None:
+    """Сотрудник меняет свой пароль сам (в том числе выданный администратором)."""
+    if not user.check_password(current):
+        raise UserError("Неверный текущий пароль.")
+    if current == new:
+        raise UserError("Новый пароль должен отличаться от текущего.")
+    _check_password(new, user)
+    user.set_password(new)
+    user.must_change_password = False
+    user.save(update_fields=["password", "must_change_password", "updated_at"])
+
+
 def save_user_account(
     user: User, password: str | None = None, roles: list[Group] | None = None
 ) -> User:
@@ -915,6 +927,8 @@ def save_user_account(
     if password:
         _check_password(password, user)
         user.set_password(password)
+        # Пароль задаёт администратор: при первом входе сотрудник заменит его на свой.
+        user.must_change_password = True
     user.save()
     if roles is not None:
         user.groups.set(roles)
