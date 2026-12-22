@@ -277,3 +277,65 @@ def test_signed_documents_journal_filters(admin, station, client_) -> None:
     )
     assert [r["client_name"] for r in consents] == ["Сидорова Анна"]
     assert [r["status"] for r in found] == ["pending"]
+
+
+def _pet(owner, name, **fields):
+    from clients.models import Breed, Pet, Species
+
+    cats = Species.objects.get_or_create(name="Кошки")[0]
+    breed = Breed.objects.get_or_create(species=cats, name="Метис")[0]
+    return services.save_pet(Pet(owner=owner, name=name, species=cats, breed=breed, **fields))
+
+
+def _pet_doc():
+    return PrintTemplate.objects.create(
+        kind="client_document", name="Заявление на эвтаназию",
+        body="<p>{{ clinic.legal_name }}, в лице {{ clinic.director_in_person }}.</p>"
+        "<p>Кличка {{ pet.name }}, {{ pet.species }}, пол {{ pet.sex }}, возраст {{ pet.age }}</p>",
+    )  # fmt: skip
+
+
+def test_document_about_one_pet_asks_which_pet(admin, station, client_) -> None:
+    """Эвтаназия, передержка — про одного питомца: при нескольких выбирают, при одном — он сам."""
+    from core.models import Clinic
+
+    Clinic.objects.update(
+        legal_name="ОсОО «Пирамида»", director_in_person="директора Малюковой Е. А."
+    )
+    doc = _pet_doc()
+    barsik = _pet(client_, "Барсик", sex="male", sterilized=True)
+    one = services.send_for_signature(client_, doc, station, admin)
+    assert "Кличка Барсик, Кошки, пол самец, кастрирован" in one.html
+    assert "ОсОО «Пирамида», в лице директора Малюковой Е. А." in one.html
+
+    murka = _pet(client_, "Мурка", sex="female")
+    with pytest.raises(services.SigningError, match="выберите питомца"):
+        services.send_for_signature(client_, doc, station, admin)
+    chosen = services.send_for_signature(client_, doc, station, admin, pet=murka)
+    assert "Кличка Мурка" in chosen.html and chosen.pet == murka
+
+    other = services.save_client(Client(last_name="Сидоров", first_name="Иван"), [])
+    with pytest.raises(services.SigningError, match="другого клиента"):
+        services.send_for_signature(other, doc, station, admin, pet=barsik)
+
+    api = APIClient()
+    api.force_authenticate(admin)
+    listed = {
+        t["name"]: t["needs_pet"] for t in api.get("/api/clients/signatures/templates/").json()
+    }
+    assert listed["Заявление на эвтаназию"] is True
+    assert listed[template("Договор").name] is False
+
+
+def test_preview_pdf_for_paper(admin, client_) -> None:
+    """«Распечатать»: тот же документ PDF-ом без подписи; про питомца — с выбранным питомцем."""
+    doc = _pet_doc()
+    _pet(client_, "Барсик")
+    murka = _pet(client_, "Мурка")
+    api = APIClient()
+    api.force_authenticate(admin)
+    url = f"/api/clients/signatures/preview/?client={client_.pk}&template={doc.pk}"
+    assert api.get(url).status_code == 400  # двое питомцев — какой?
+    response = api.get(f"{url}&pet={murka.pk}")
+    assert response.status_code == 200 and response["Content-Type"] == "application/pdf"
+    assert response.content.startswith(b"%PDF")

@@ -537,9 +537,64 @@ class SigningError(Exception):
     """Подписание невозможно. Текст — для пользователя."""
 
 
-def client_print_context(client: Client, contract: Any = None) -> dict[str, Any]:
-    """Данные клиента для документа на подпись: ФИО, телефоны, адрес, питомцы, договор."""
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def age_text(pet: Any, on: Any = None) -> str:
+    """«3 года 2 мес.», «≈ 2 года», «5 мес.» — для шаблонов и печати."""
+    if not pet.birth_date:
+        return ""
+    on = on or timezone.localdate()
+    months = (on.year - pet.birth_date.year) * 12 + on.month - pet.birth_date.month
+    if on.day < pet.birth_date.day:
+        months -= 1
+    years, rest = divmod(max(months, 0), 12)
+    parts = []
+    if years:
+        parts.append(f"{years} {_plural(years, 'год', 'года', 'лет')}")
+    if rest:
+        parts.append(f"{rest} мес.")
+    if not parts:
+        parts.append(f"{max((on - pet.birth_date).days, 0)} дн.")
+    return ("≈ " if pet.birth_date_approximate else "") + " ".join(parts)
+
+
+def pet_print_context(pet: Pet) -> dict[str, Any]:
+    """Питомец для документа на подпись (эвтаназия, передержка, согласие на операцию)."""
+    sex = {Pet.Sex.MALE: "самец", Pet.Sex.FEMALE: "самка"}.get(pet.sex, "")  # type: ignore[call-overload]
+    if sex and pet.sterilized:
+        sex += ", кастрирован" if pet.sex == Pet.Sex.MALE else ", стерилизована"
     return {
+        "name": pet.name,
+        "species": pet.species.name,
+        "breed": pet.breed.name,
+        "sex": sex,
+        "color": pet.color.name if pet.color is not None else "",
+        "birth_date": pet.birth_date,
+        "age": age_text(pet),
+        "chip": pet.chip_number,
+    }
+
+
+def document_needs_pet(template: Any) -> bool:
+    """Документ про одного питомца — в шаблоне есть переменная pet: при отправке на подпись
+    питомца выбирают (если у клиента он один — подставляется сам)."""
+    return bool(re.search(r"\bpet\.", template.body or ""))
+
+
+def client_print_context(client: Client, contract: Any = None, pet: Any = None) -> dict[str, Any]:
+    """Данные клиента для документа на подпись: ФИО, телефоны, адрес, питомцы, договор;
+    pet — выбранный питомец (или единственный)."""
+    if pet is None:
+        active = list(Pet.objects.filter(owner=client, status=Pet.Status.ACTIVE)[:2])
+        pet = active[0] if len(active) == 1 else None
+    return {
+        "pet": pet_print_context(pet) if pet is not None else {},
         "client": {
             "full_name": client.full_name,
             "phones": ", ".join(p.number for p in client.phones.all()),
@@ -573,8 +628,37 @@ def sample_client_document_context() -> dict[str, Any]:
             "email": "anna@example.ru",
         },
         "pets": [{"name": "Барсик", "species": "Кошки", "breed": "Метис"}],
+        "pet": {
+            "name": "Барсик",
+            "species": "Кошки",
+            "breed": "Метис",
+            "sex": "самец, кастрирован",
+            "color": "рыжий",
+            "birth_date": timezone.localdate().replace(year=2020),
+            "age": "6 лет",
+            "chip": "643094100123456",
+        },
         "contract": {"number": "К-15", "date": timezone.localdate()},
     }
+
+
+def render_client_document(
+    client: Client, template: Any, user: Any, contract: Any = None, pet: Any = None
+) -> str:
+    """Текст документа клиента: для подписи на планшете и для печати на бумаге."""
+    from core import printing
+    from core import services as core_services
+
+    if contract is not None and contract.client_id != client.pk:
+        raise SigningError("Договор другого клиента.")
+    if pet is not None and pet.owner_id != client.pk:
+        raise SigningError("Питомец другого клиента.")
+    context = client_print_context(client, contract, pet)
+    if document_needs_pet(template) and not context["pet"]:
+        raise SigningError(f"«{template.name}» — документ про одного питомца: выберите питомца.")
+    return printing.render_html(
+        template.body, {**core_services.common_print_context(user), **context}
+    )
 
 
 def station_of(user: Any) -> Any:
@@ -591,6 +675,7 @@ def send_for_signature(
     user: Any,
     purpose: str = "other",
     contract: Any = None,
+    pet: Any = None,
 ) -> Any:
     """Отправить документ на планшет. Текст фиксируется сейчас (с контрольной суммой).
 
@@ -599,15 +684,8 @@ def send_for_signature(
     import hashlib
 
     from clients.models import SignatureRequest
-    from core import printing
-    from core import services as core_services
 
-    if contract is not None and contract.client_id != client.pk:
-        raise SigningError("Договор другого клиента.")
-    html = printing.render_html(
-        template.body,
-        {**core_services.common_print_context(user), **client_print_context(client, contract)},
-    )
+    html = render_client_document(client, template, user, contract, pet)
     SignatureRequest.objects.filter(station=station, status=SignatureRequest.Status.PENDING).update(
         status=SignatureRequest.Status.CANCELLED
     )
@@ -618,6 +696,7 @@ def send_for_signature(
     )
     return SignatureRequest.objects.create(
         client=client,
+        pet=pet or None,
         station=station,
         title=template.name,
         purpose=purpose,

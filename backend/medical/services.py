@@ -492,21 +492,7 @@ def _plural(n: int, one: str, few: str, many: str) -> str:
 
 def age_text(pet: Any, on: date | None = None) -> str:
     """«3 года 2 мес.», «≈ 2 года», «5 мес.» — для шаблонов и печати."""
-    if not pet.birth_date:
-        return ""
-    on = on or timezone.localdate()
-    months = (on.year - pet.birth_date.year) * 12 + on.month - pet.birth_date.month
-    if on.day < pet.birth_date.day:
-        months -= 1
-    years, rest = divmod(max(months, 0), 12)
-    parts = []
-    if years:
-        parts.append(f"{years} {_plural(years, 'год', 'года', 'лет')}")
-    if rest:
-        parts.append(f"{rest} мес.")
-    if not parts:
-        parts.append(f"{max((on - pet.birth_date).days, 0)} дн.")
-    return ("≈ " if pet.birth_date_approximate else "") + " ".join(parts)
+    return clients.age_text(pet, on)
 
 
 def _number(value: Decimal | None) -> str:

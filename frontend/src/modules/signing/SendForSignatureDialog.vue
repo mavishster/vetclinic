@@ -5,6 +5,9 @@
       <q-card-section v-if="!request" class="q-pt-none q-gutter-y-sm">
         <q-select v-model="form.template" :options="templates" option-value="id" option-label="name" emit-value map-options outlined
           dense label="Документ" @update:model-value="guessPurpose" />
+        <q-select v-if="needsPet" v-model="form.pet" :options="pets" option-value="id" option-label="label" emit-value map-options
+          outlined dense label="Питомец *" hint="Документ про одного питомца — его данные подставятся в документ"
+          :error="needsPet && pets.length > 1 && !form.pet" no-error-icon />
         <q-select v-model="form.purpose" :options="PURPOSES" emit-value map-options outlined dense label="Что это за документ"
           :hint="form.purpose === 'consent' ? 'После подписи в карточке появится согласие и станет доступно фото' : ''" />
         <q-select v-if="stations.length > 1" v-model="form.station" :options="stations" option-value="id" option-label="name"
@@ -29,7 +32,12 @@
       <q-card-actions align="right">
         <template v-if="!request">
           <q-btn flat label="Отмена" v-close-popup />
-          <q-btn color="primary" unelevated icon="tablet_mac" label="Отправить на планшет" :disable="!form.template || !form.station" @click="send" />
+          <q-btn flat color="primary" icon="print" label="Распечатать" :href="previewUrl" target="_blank"
+            :disable="!form.template || (needsPet && !form.pet)">
+            <q-tooltip>PDF без подписи — подписать на бумаге (например, акт передержки с полями от руки)</q-tooltip>
+          </q-btn>
+          <q-btn color="primary" unelevated icon="tablet_mac" label="Отправить на планшет"
+            :disable="!form.template || !form.station || (needsPet && !form.pet)" @click="send" />
         </template>
         <template v-else-if="request.status === 'pending'">
           <q-btn flat color="negative" label="Отменить" @click="cancel" />
@@ -42,7 +50,7 @@
 
 <script setup>
 // Отправка документа клиенту на подпись на планшет; ждём подпись, показывая статус.
-import { onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { apiGet, apiPost, fieldErrors } from '@/api'
 
 const props = defineProps({ modelValue: { type: Boolean, default: false }, client: { type: Object, required: true } })
@@ -50,6 +58,14 @@ const emit = defineEmits(['update:modelValue', 'signed'])
 const templates = ref([])
 const stations = ref([])
 const contracts = ref([])
+const pets = ref([])
+const previewUrl = computed(() => {
+  const q = new URLSearchParams({ client: props.client.id, template: form.value.template || '' })
+  if (needsPet.value && form.value.pet) q.set('pet', form.value.pet)
+  if (form.value.contract) q.set('contract', form.value.contract)
+  return `/api/clients/signatures/preview/?${q}`
+})
+const needsPet = computed(() => !!templates.value.find((t) => t.id === form.value.template)?.needs_pet)
 const form = ref({})
 const request = ref(null)
 const error = ref('')
@@ -59,14 +75,18 @@ watch(() => props.modelValue, async (open) => {
   if (!open) return
   request.value = null
   error.value = ''
-  const [t, s, c] = await Promise.all([
+  const [t, s, c, p] = await Promise.all([
     apiGet('clients/signatures/templates/'), apiGet('clients/signing-stations/?active=true'),
     apiGet(`clients/contracts/?client=${props.client.id}`),
+    apiGet(`clients/pets/?owner=${props.client.id}&status=active&page_size=100`),
   ])
+  pets.value = (p.data?.results ?? p.data ?? []).map((x) => ({ id: x.id, label: [x.name, x.species_name, x.breed_name].filter(Boolean).join(', ') }))
   templates.value = t.data ?? []
   stations.value = s.data ?? []
   contracts.value = (c.data?.results ?? c.data ?? []).map((x) => ({ id: x.id, label: `№ ${x.number} от ${new Date(x.date).toLocaleDateString('ru-RU')}` }))
-  form.value = { template: null, station: stations.value[0]?.id ?? null, purpose: 'other', contract: null }
+  // Питомец один — выбран сразу.
+  form.value = { template: null, station: stations.value[0]?.id ?? null, purpose: 'other', contract: null,
+    pet: pets.value.length === 1 ? pets.value[0].id : null }
 }, { immediate: true })
 
 const PURPOSES = [
@@ -85,7 +105,9 @@ function guessPurpose(id) {
 
 async function send() {
   error.value = ''
-  const { ok, data } = await apiPost('clients/signatures/', { client: props.client.id, ...form.value })
+  const body = { client: props.client.id, ...form.value }
+  if (!needsPet.value) body.pet = null
+  const { ok, data } = await apiPost('clients/signatures/', body)
   if (!ok) return (error.value = Object.values(fieldErrors(data))[0] || 'Не удалось отправить')
   request.value = data
   timer = setInterval(check, 2000)

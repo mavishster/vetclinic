@@ -849,6 +849,10 @@ def common_print_context(user: User | None = None) -> dict[str, Any]:
             "name": clinic.name,
             "address": clinic.address,
             "phone": clinic.phone,
+            "legal_name": clinic.legal_name or clinic.name,
+            "director": clinic.director_name,
+            "director_in_person": clinic.director_in_person,
+            "director_basis": clinic.director_basis,
             "logo": clinic_logo_data_uri(),
         },
         "user": {

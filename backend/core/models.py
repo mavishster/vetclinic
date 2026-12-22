@@ -205,6 +205,18 @@ class Clinic(BaseModel):
     logo = models.FileField("логотип", upload_to=logo_path, max_length=255, blank=True)
     address = models.CharField("адрес", max_length=300, blank=True)
     phone = models.CharField("телефон", max_length=50, blank=True)
+    # Реквизиты для договоров: «ОсОО …, в лице директора Малюковой Екатерины Александровны,
+    # действующей на основании Устава».
+    legal_name = models.CharField("юридическое название", max_length=300, blank=True)
+    director_name = models.CharField("директор (для подписи)", max_length=200, blank=True)
+    director_in_person = models.CharField(
+        "в лице кого (родительный падеж)", max_length=300, blank=True,
+        help_text="директора Малюковой Екатерины Александровны",
+    )  # fmt: skip
+    director_basis = models.CharField(
+        "основание полномочий", max_length=200, blank=True,
+        help_text="действующей на основании Устава",
+    )  # fmt: skip
     # Предельные скидки в счёте (в процентах); цена со скидкой к тому же не ниже себестоимости.
     max_discount_goods = models.DecimalField(
         "макс. скидка на товары, %", max_digits=5, decimal_places=2, default=5

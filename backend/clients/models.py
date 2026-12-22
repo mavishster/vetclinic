@@ -455,6 +455,11 @@ class SignatureRequest(BaseModel):
         blank=True,
         related_name="+",
     )
+    # Документ про одного питомца (эвтаназия, передержка) — какого.
+    pet = models.ForeignKey(
+        Pet, verbose_name="питомец", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="+",
+    )  # fmt: skip
     html = models.TextField("текст документа")
     content_hash = models.CharField("контрольная сумма текста", max_length=64)
     status = models.CharField(

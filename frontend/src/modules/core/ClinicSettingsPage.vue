@@ -12,6 +12,21 @@
       </q-card>
       <q-card flat bordered class="q-mb-md">
         <q-card-section>
+          <div class="text-subtitle1">Реквизиты для договоров</div>
+          <div class="text-caption text-grey-7">
+            Подставляются в договоры и заявления: «<i>ОсОО …, в лице директора …, действующей на основании Устава</i>».
+            Сменился директор — поправьте здесь, документы менять не нужно.
+          </div>
+        </q-card-section>
+        <q-card-section class="q-pt-none q-gutter-y-sm">
+          <q-input v-model="form.legal_name" outlined dense label="Юридическое название" hint="ОсОО «Центр Ветеринарной Медицины «Пирамида»»" :readonly="!canEdit" />
+          <q-input v-model="form.director_name" outlined dense label="Директор (для подписи)" hint="Малюкова Е.А." :readonly="!canEdit" />
+          <q-input v-model="form.director_in_person" outlined dense label="«В лице …» (родительный падеж)" hint="директора Малюковой Екатерины Александровны" :readonly="!canEdit" />
+          <q-input v-model="form.director_basis" outlined dense label="Основание полномочий (как в договоре)" hint="действующей на основании Устава" :readonly="!canEdit" />
+        </q-card-section>
+      </q-card>
+      <q-card flat bordered class="q-mb-md">
+        <q-card-section>
           <div class="text-subtitle1">Логотип</div>
           <div class="text-caption text-grey-7">
             Показывается в шапке системы, на экране входа, во вкладке браузера и в печатных формах — там, где в шаблон

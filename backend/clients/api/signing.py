@@ -3,6 +3,7 @@
 from typing import Any
 
 from django.db.models import Q, QuerySet
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -33,6 +34,7 @@ class SignatureRequestSerializer(serializers.ModelSerializer):  # type: ignore[t
     client_name = serializers.CharField(source="client.full_name", read_only=True)
     purpose_label = serializers.CharField(source="get_purpose_display", read_only=True)
     sent_by_name = serializers.SerializerMethodField()
+    pet_name = serializers.CharField(source="pet.name", read_only=True, default="")
 
     class Meta:
         model = SignatureRequest
@@ -49,6 +51,8 @@ class SignatureRequestSerializer(serializers.ModelSerializer):  # type: ignore[t
             "title",
             "purpose",
             "contract",
+            "pet",
+            "pet_name",
             "status",
             "status_label",
             "created_at",
@@ -79,6 +83,7 @@ class SignatureRequestSerializer(serializers.ModelSerializer):  # type: ignore[t
                 self.context["request"].user,
                 validated_data.get("purpose", "other"),
                 validated_data.get("contract"),
+                validated_data.get("pet"),
             )
         except services.SigningError as error:
             raise ValidationError({"non_field_errors": [str(error)]}) from error
@@ -129,7 +134,38 @@ class SignatureRequestViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]
         found = PrintTemplate.objects.filter(kind="client_document", is_active=True).order_by(
             "name"
         )
-        return Response([{"id": str(t.pk), "name": t.name} for t in found])
+        return Response(
+            [
+                {"id": str(t.pk), "name": t.name, "needs_pet": services.document_needs_pet(t)}
+                for t in found
+            ]
+        )
+
+    @action(detail=False, methods=["get"])
+    def preview(self, request: Request) -> HttpResponse:
+        """PDF документа без подписи — распечатать и подписать на бумаге
+        (?client=&template=&pet=&contract=)."""
+        from clients.models import Client, ClientContract, Pet
+        from core import printing
+
+        params = request.query_params
+        client = get_object_or_404(Client, pk=params.get("client"))
+        template = get_object_or_404(
+            PrintTemplate, pk=params.get("template"), kind="client_document"
+        )
+        pet = get_object_or_404(Pet, pk=params["pet"]) if params.get("pet") else None
+        contract = (
+            get_object_or_404(ClientContract, pk=params["contract"])
+            if params.get("contract")
+            else None
+        )
+        try:
+            html = services.render_client_document(client, template, request.user, contract, pet)
+        except services.SigningError as error:
+            raise ValidationError({"non_field_errors": [str(error)]}) from error
+        response = HttpResponse(printing.html_to_pdf(html), content_type="application/pdf")
+        response["Content-Disposition"] = "inline"
+        return response
 
     @action(detail=True, methods=["post"])
     def cancel(self, request: Request, pk: str | None = None) -> Response:

@@ -29,6 +29,10 @@ COMMON_VARIABLES = {
     "clinic.name": "Название клиники",
     "clinic.address": "Адрес клиники",
     "clinic.phone": "Телефон клиники",
+    "clinic.legal_name": "Юридическое название (ОсОО …)",
+    "clinic.director": "Директор для подписи: Малюкова Е.А.",
+    "clinic.director_in_person": "«в лице …»: директора Малюковой Екатерины Александровны",
+    "clinic.director_basis": "Основание полномочий: действующей на основании Устава",
     "clinic.logo": (
         "Логотип клиники (Настройки клиники). Вставка: "
         '{% if clinic.logo %}<img src="{{ clinic.logo }}" style="height:18mm">{% endif %}'
