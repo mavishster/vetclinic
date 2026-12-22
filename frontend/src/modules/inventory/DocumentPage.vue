@@ -93,7 +93,7 @@
         </thead>
         <tbody>
           <tr v-for="(line, i) in form.lines" :key="line.id || line._key">
-            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= <template v-if="packsText(base(line), line.units)"><b>{{ packsText(base(line), line.units) }}</b> · </template>{{ base(line) }} {{ line.base_unit }}</div></td>
+            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= <template v-if="lineRatio(line) === 1 && packsText(base(line), line.units)"><b>{{ packsText(base(line), line.units) }}</b> · </template>{{ base(line) }} {{ line.base_unit }}</div></td>
             <td style="min-width: 110px">
               <q-select v-model="line.item_unit" :options="line.units" option-value="item_unit" option-label="unit_name" emit-value
                 map-options dense borderless :readonly="locked" />
@@ -234,7 +234,16 @@ function diffOf(line) {
   if (line.qty_expected === null || line.qty_expected === undefined) return base(line)
   return Number((base(line) - Number(line.qty_expected)).toFixed(3))
 }
-const diffText = (line) => { const d = diffOf(line); return d === 0 ? '0' : `${d > 0 ? '+' : ''}${d} ${line.base_unit}` }
+// Разницу показываем в той единице, которой считали строку (+20 амп.), если делится нацело.
+const lineRatio = (line) => Number(unitOf(line)?.ratio || 1)
+const diffText = (line) => {
+  const d = diffOf(line)
+  if (d === 0) return '0'
+  const sign = d > 0 ? '+' : ''
+  const r = lineRatio(line), n = d / r
+  if (r !== 1 && Math.abs(n - Math.round(n)) < 1e-6) return `${sign}${Math.round(n)} ${unitOf(line).unit_name} (${sign}${d} ${line.base_unit})`
+  return `${sign}${d} ${line.base_unit}`
+}
 const diffClass = (line) => { const d = diffOf(line); return d < 0 ? 'text-negative' : d > 0 ? 'text-positive' : 'text-grey-6' }
 
 async function fill() {
