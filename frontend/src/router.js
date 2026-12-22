@@ -50,6 +50,19 @@ router.beforeEach(async (to) => {
   return true
 })
 
+// После обновления системы (make prod-update) у открытой вкладки остаются ссылки на старые
+// файлы страниц, которых на сервере уже нет: переход по меню молча не срабатывал.
+// Такую ошибку чиним перезагрузкой на нужную страницу (не чаще раза в 10 секунд — без петли).
+const CHUNK_ERROR = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Loading chunk|ChunkLoadError/i
+router.onError((error, to) => {
+  if (!CHUNK_ERROR.test(String(error?.message || error))) return
+  let last = 0
+  try { last = Number(sessionStorage.getItem('chunk-reload-at') || 0) } catch { /* без хранилища */ }
+  if (Date.now() - last < 10000) return
+  try { sessionStorage.setItem('chunk-reload-at', String(Date.now())) } catch { /* без хранилища */ }
+  window.location.assign(to?.fullPath || window.location.href)
+})
+
 // Право устройства → его единственный экран.
 const DEVICE_SCREENS = { 'clients.sign_on_station': '/signing', 'scheduling.queue_screen': '/queue' }
 
