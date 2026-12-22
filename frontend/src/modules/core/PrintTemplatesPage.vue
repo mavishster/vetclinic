@@ -8,7 +8,14 @@
       Шаблоны документов: счёт, выписка из медкарты, памятка владельцу, этикетка, лист назначений, документы клиенту на подпись.
       Формы вида «Документ клиента (на подпись)» сразу появляются в списке кнопки «На подпись» в карточке клиента.
     </p>
-    <q-select v-model="kindFilter" :options="kindOptions" emit-value map-options outlined dense clearable label="Вид" style="max-width: 360px" class="q-mb-md" />
+    <div class="row items-center q-gutter-sm q-mb-md">
+      <q-input v-model="search" outlined dense clearable debounce="150" placeholder="Поиск по названию" style="min-width: 280px">
+        <template #prepend><q-icon name="search" /></template>
+      </q-input>
+      <q-select v-model="kindFilter" :options="kindOptions" emit-value map-options outlined dense clearable label="Вид" style="min-width: 300px" />
+      <q-btn-toggle v-model="statusFilter" no-caps unelevated toggle-color="primary" color="grey-3" text-color="grey-9"
+        :options="[{ label: `Активные (${counts.active})`, value: 'active' }, { label: `Выключенные (${counts.off})`, value: 'off' }, { label: 'Все', value: 'all' }]" />
+    </div>
 
     <q-list bordered separator class="rounded-borders">
       <template v-for="group in groups" :key="group.code">
@@ -17,7 +24,9 @@
           <q-item-section avatar><q-icon name="description" :color="t.is_active ? 'primary' : 'grey-5'" /></q-item-section>
           <q-item-section>
             <q-item-label :class="{ 'text-grey-6': !t.is_active }">{{ t.name }}</q-item-label>
-            <q-item-label v-if="!t.is_active" caption>неактивна</q-item-label>
+            <q-item-label caption>
+              <q-badge :color="t.is_active ? 'positive' : 'grey-5'" :label="t.is_active ? 'активна' : 'выключена'" />
+            </q-item-label>
           </q-item-section>
           <q-item-section side>
             <q-btn flat round dense icon="picture_as_pdf" :href="`/api/core/print-templates/${t.id}/sample/`" target="_blank" @click.stop>
@@ -26,7 +35,7 @@
           </q-item-section>
         </q-item>
       </template>
-      <q-item v-if="!groups.length"><q-item-section class="text-grey-7">Форм нет</q-item-section></q-item>
+      <q-item v-if="!groups.length"><q-item-section class="text-grey-7">Ничего не найдено</q-item-section></q-item>
     </q-list>
 
     <!-- Редактор: слева текст и подсказки, справа — живой предпросмотр на примере данных -->
@@ -105,6 +114,8 @@ const templates = ref([])
 const kinds = ref([])
 const filters = ref({})
 const kindFilter = ref(null)
+const search = ref('')
+const statusFilter = ref('active')
 const editorOpen = ref(false)
 const form = ref({})
 const error = ref('')
@@ -114,10 +125,26 @@ const bodyInput = ref(null)
 const canEdit = computed(() => can(form.value.id ? 'core.change_printtemplate' : 'core.add_printtemplate'))
 const kindOptions = computed(() => kinds.value.map((k) => ({ value: k.code, label: k.title })))
 const variables = computed(() => kinds.value.find((k) => k.code === form.value.kind)?.variables ?? {})
+// Поиск по названию и статус; внутри вида — сначала активные, потом выключенные, по алфавиту.
+const found = computed(() => {
+  const q = (search.value || '').trim().toLowerCase()
+  return templates.value.filter((t) => !q || t.name.toLowerCase().includes(q))
+})
+const counts = computed(() => ({
+  active: found.value.filter((t) => t.is_active).length,
+  off: found.value.filter((t) => !t.is_active).length,
+}))
 const groups = computed(() =>
   kinds.value
     .filter((k) => !kindFilter.value || k.code === kindFilter.value)
-    .map((k) => ({ code: k.code, title: k.title, items: templates.value.filter((t) => t.kind === k.code) }))
+    .map((k) => ({
+      code: k.code,
+      title: k.title,
+      items: found.value
+        .filter((t) => t.kind === k.code)
+        .filter((t) => statusFilter.value === 'all' || t.is_active === (statusFilter.value === 'active'))
+        .sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name, 'ru')),
+    }))
     .filter((g) => g.items.length),
 )
 
