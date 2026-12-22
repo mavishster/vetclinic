@@ -93,7 +93,7 @@
         </thead>
         <tbody>
           <tr v-for="(line, i) in form.lines" :key="line.id || line._key">
-            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= {{ base(line) }} {{ line.base_unit }}</div></td>
+            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= <template v-if="packsText(base(line), line.units)"><b>{{ packsText(base(line), line.units) }}</b> · </template>{{ base(line) }} {{ line.base_unit }}</div></td>
             <td style="min-width: 110px">
               <q-select v-model="line.item_unit" :options="line.units" option-value="item_unit" option-label="unit_name" emit-value
                 map-options dense borderless :readonly="locked" />
@@ -206,6 +206,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiUpload, existingByName, fieldE
 import { can } from '@/session'
 import { money } from '@/modules/catalog/money'
 import { tabId, useEditor } from '@/composables/useEditor'
+import { packsText } from '@/qty'
 import EditorStatus from '@/components/EditorStatus.vue'
 import HistoryDialog from '@/components/HistoryDialog.vue'
 import { docKind } from './routes'
