@@ -1771,6 +1771,123 @@ def import_balances(rows: list[dict[str, Any]] | None = None) -> StepResult:
     return result
 
 
+# Прививки, у которых срок повтора прошёл давно, напоминаний не создают: о вакцинации
+# двухлетней давности уже не напоминают, а список «пора на прививку» не засоряется.
+STALE_REMINDER_DAYS = 60
+
+
+def _vaccination_rows(pet_ids: list[str], progress: Any = None) -> list[dict[str, Any]]:
+    """Прививки всех питомцев: запрос на каждого питомца, по 4 одновременно."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    def one(pet_id: str) -> list[dict[str, Any]]:
+        try:
+            return client.vaccinations(pet_id)
+        except VetManagerError as error:
+            errors.append(f"питомец {pet_id}: {error}")
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for done, found in enumerate(pool.map(one, pet_ids), 1):
+            rows.extend(found)
+            if progress and (done % 200 == 0 or done == len(pet_ids)):
+                progress(f"  опрошено питомцев {done} из {len(pet_ids)}, прививок {len(rows)}")
+    if errors:
+        rows.append({"_errors": errors})
+    return rows
+
+
+def import_preventions(
+    rows: list[dict[str, Any]] | None = None, progress: Any = None
+) -> StepResult:
+    """Прививки VetManager → профилактика (вид «Вакцинация») в медкартах питомцев.
+
+    Привязка — к перенесённой медкарте, где сделана прививка; вакцина — перенесённая
+    позиция прайса. По каждой вакцине у питомца ждёт напоминания только последняя
+    прививка (как при вводе у нас). Повторный запуск добавляет только новые.
+    """
+    from medical.models import Prevention, PreventionType
+
+    if rows is None:
+        pet_links = Imported.objects.filter(kind="pet")
+        with_visits = set(Visit.objects.values_list("pet_id", flat=True).distinct())
+        pet_ids = [link.external_id for link in pet_links if link.target_id in with_visits]
+        if progress:
+            progress(f"Питомцев с медкартами: {len(pet_ids)} — спрашиваю прививки у VetManager…")
+        rows = _vaccination_rows(pet_ids, progress)
+    errors = [e for row in rows for e in row.get("_errors", [])]
+    rows = [row for row in rows if "_errors" not in row]
+    result = StepResult("preventions", "Прививки", total=len(rows))
+    result.errors.extend(errors[:20])
+    vaccination = PreventionType.objects.filter(kind=PreventionType.Kind.VACCINATION).first()
+    if vaccination is None:
+        vaccination = PreventionType.objects.create(
+            name="Вакцинация", kind=PreventionType.Kind.VACCINATION, repeat_days=365
+        )
+    stale = timezone.localdate() - timedelta(days=STALE_REMINDER_DAYS)
+    rows = sorted(rows, key=lambda r: (str(r.get("pet_id")), str(r.get("date") or "")))
+    for batch_start in range(0, len(rows), VISITS_BATCH):
+        with transaction.atomic():
+            for row in rows[batch_start : batch_start + VISITS_BATCH]:
+                external_id = str(row.get("id") or "")
+                link = _link("prevention", external_id)
+                if link is not None:
+                    if Prevention.objects.filter(pk=link.target_id).exists():
+                        result.skipped += 1
+                    else:
+                        result.gone += 1  # удалили у нас — заново не заводим
+                    continue
+                pet_link = _link("pet", str(row.get("pet_id") or ""))
+                pet = Pet.objects.filter(pk=pet_link.target_id).first() if pet_link else None
+                when = _date(row.get("date"))
+                if pet is None or when is None:
+                    result.errors.append(f"Прививка {external_id}: нет питомца или даты.")
+                    continue
+                visit_link = _link("visit", str(row.get("medcard_id") or ""))
+                visit = (
+                    Visit.objects.filter(pk=visit_link.target_id).first() if visit_link else None
+                )
+                if visit is None:
+                    found = list(Visit.objects.filter(pet=pet, date__date=when)[:1])
+                    visit = found[0] if found else None
+                if visit is None:
+                    result.errors.append(
+                        f"Прививка {external_id} ({pet.name}, {when:%d.%m.%Y}): "
+                        "медкарта не перенесена — сначала перенесите медкарты."
+                    )
+                    continue
+                item_link = _link("item", str(row.get("vaccine_id") or ""))
+                item = Item.objects.filter(pk=item_link.target_id).first() if item_link else None
+                next_date = _date(row.get("date_nexttime"))
+                if next_date is not None and next_date <= when:
+                    next_date = None
+                # Новая прививка той же вакциной закрывает прежнее напоминание.
+                earlier = Prevention.objects.filter(
+                    pet=pet, type=vaccination, reminder=Prevention.Reminder.ACTIVE, date__lte=when
+                )
+                earlier.filter(item=item).update(reminder=Prevention.Reminder.CLOSED)
+                remind = next_date is not None and next_date >= stale
+                name = _text(row, "name")
+                note = " ".join(
+                    part for part in (
+                        "" if item is not None else name,
+                        _text(row, "vaccine_description"),
+                    ) if part
+                )[:255]  # fmt: skip
+                prevention = Prevention.objects.create(
+                    visit=visit, pet=pet, type=vaccination, item=item,
+                    quantity=_positive(row.get("doza_value")) or Decimal("1"),
+                    date=when, next_date=next_date, note=note,
+                    reminder=Prevention.Reminder.ACTIVE if remind else Prevention.Reminder.CLOSED,
+                )  # fmt: skip
+                _remember("prevention", external_id, prevention.pk)
+                result.created += 1
+    return result
+
+
 def run_step(step: str, replace: bool = False) -> StepResult:
     """Выполнить шаг переноса: данные берутся из VetManager по его API."""
     if step == "units":

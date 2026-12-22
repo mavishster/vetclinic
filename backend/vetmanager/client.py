@@ -110,3 +110,8 @@ def sample(model: str, count: int = 2) -> dict[str, Any]:
         "fields": sorted(rows[0]) if rows else [],
         "rows": rows,
     }
+
+
+def vaccinations(pet_id: Any) -> list[dict[str, Any]]:
+    """Прививки питомца: VetManager отдаёт их только по одному питомцу (pet_id)."""
+    return _rows(_request("MedicalCards/Vaccinations", {"pet_id": pet_id}), "vaccinations")
