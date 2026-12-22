@@ -927,7 +927,13 @@ def _number(value: Decimal) -> str:
 
 
 def _qty_text(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> str:
-    """Остаток в единицах учёта → текст для человека.
+    """Остаток словами: «437 мл (4 фл. 37 мл)» — см. _qty_parts."""
+    main, packs = _qty_parts(qty, base, units)
+    return f"{main} ({packs})" if packs else main
+
+
+def _qty_parts(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> tuple[str, str]:
+    """Остаток в единицах учёта → (точно в единице учёта, то же упаковками или "").
 
     Сначала точное количество в той единице, в которой ведётся склад, затем — то же
     крупными единицами: «437 мл (4 фл. 37 мл)», «42 таб. (5 упак. 2 таб.)». Тара внутри
@@ -939,8 +945,8 @@ def _qty_text(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> str:
     if len({ratio for ratio, _ in ratios}) < 2:
         if ratios and ratios[0][0] != 1:
             ratio, name = ratios[0]
-            return f"{_number(qty / ratio)} {name}"
-        return f"{_number(qty)} {base}"
+            return f"{_number(qty / ratio)} {name}", ""
+        return f"{_number(qty)} {base}", ""
     piece_ratio, piece = ratios[0]
     pack_ratio, pack = ratios[-1]
     main = f"{_number(qty / piece_ratio)} {piece}" if piece_ratio != 1 else f"{_number(qty)} {base}"
@@ -975,15 +981,18 @@ def _qty_text(qty: Decimal, base: str, units: list[tuple[Decimal, str]]) -> str:
     if abs(pieces - nearest) < D("0.02"):
         pieces = nearest
     if not parts:
-        return main  # меньше одной упаковки — разбивка ничего не добавит
+        return main, ""  # меньше одной упаковки — разбивка ничего не добавит
     if pieces:
         parts.append(f"{_number(pieces)} {piece}")
-    return f"{main} ({sign}{' '.join(parts)})"
+    return main, f"{sign}{' '.join(parts)}"
 
 
-def qty_formatter(item_ids: Iterable[Any]) -> Callable[[Any, Decimal | None], str]:
+def qty_formatter(
+    item_ids: Iterable[Any], parts: bool = False
+) -> Callable[[Any, Decimal | None], Any]:
     """Функция «товар, остаток в единицах учёта → текст» для многих товаров сразу (один запрос
-    единиц на всех). Пример: «42 таб. (5 упак. 2 таб.)»."""
+    единиц на всех). Пример: «42 таб. (5 упак. 2 таб.)». parts=True — пара
+    («42 таб.», «5 упак. 2 таб.»): склад показывает упаковками, отделения — в единицах учёта."""
     ids = {getattr(i, "pk", i) for i in item_ids}
     bases = dict(Item.objects.filter(pk__in=ids).values_list("pk", "base_unit__name"))
     units: dict[Any, list[tuple[Decimal, str]]] = {}
@@ -992,18 +1001,19 @@ def qty_formatter(item_ids: Iterable[Any]) -> Callable[[Any, Decimal | None], st
     ):
         units.setdefault(item_id, []).append((ratio, name))
 
-    def text(item: Any, qty: Decimal | None) -> str:
+    def text(item: Any, qty: Decimal | None) -> Any:
         key = getattr(item, "pk", item)
         if isinstance(key, str):
             key = next((k for k in bases if str(k) == key), key)
-        return _qty_text(D(str(qty or 0)), bases.get(key, ""), units.get(key, []))
+        args = (D(str(qty or 0)), bases.get(key, ""), units.get(key, []))
+        return _qty_parts(*args) if parts else _qty_text(*args)
 
     return text
 
 
 def qty_text(item: Any, qty: Decimal | None) -> str:
     """Остаток одного товара словами (см. qty_formatter)."""
-    return qty_formatter([item])(item, qty)
+    return str(qty_formatter([item])(item, qty))
 
 
 # --- Объединение позиций (ADR-026) -------------------------------------------------

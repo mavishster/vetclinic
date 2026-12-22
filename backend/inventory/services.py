@@ -194,11 +194,16 @@ def balances(
 
 def with_qty_text(rows: list[Any], *fields: str, item_key: str = "item") -> list[Any]:
     """Добавить к строкам остатки словами: поле qty → qty_text («5,25 упак. / 5 упак. 2 таб.»)."""
-    text = catalog.qty_formatter(row[item_key] for row in rows)
+    rows = list(rows)
+    parts = catalog.qty_formatter((row[item_key] for row in rows), parts=True)
     for row in rows:
         for field in fields:
             value = row.get(field)
-            row[f"{field}_text"] = text(row[item_key], value) if value is not None else ""
+            main, packs = parts(row[item_key], value) if value is not None else ("", "")
+            row[f"{field}_text"] = f"{main} ({packs})" if packs else main
+            # Упаковками: «4 фл. 37 мл»; пусто — крупной тары нет, остаток в единице учёта.
+            row[f"{field}_packs"] = packs
+            row[f"{field}_base"] = main
     return rows
 
 

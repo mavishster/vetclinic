@@ -51,9 +51,24 @@
       <q-select v-model="warehouse" :options="warehouses" option-value="id" option-label="name" emit-value map-options dense
         outlined clearable label="Склад" class="col-6 col-md-3" @update:model-value="load" />
       <q-checkbox v-model="expiring" label="Срок годности истекает в ближайшие 90 дней" dense @update:model-value="load" />
+      <q-space />
+      <q-btn-toggle v-model="qtyMode" no-caps unelevated dense toggle-color="primary" color="grey-3" text-color="grey-9"
+        :options="[{ label: 'Упаковками', value: 'packs' }, { label: 'В единицах учёта', value: 'base' }]" />
     </div>
     <q-table :rows="rows" :columns="columns" row-key="key" flat bordered :loading="loading" :pagination="{ rowsPerPage: 100 }"
       no-data-label="Остатков нет" rows-per-page-label="Строк на странице">
+      <template #body-cell-qty="props">
+        <q-td :props="props" :class="Number(props.row.qty) < 0 ? 'text-negative' : ''">
+          <template v-if="qtyMode === 'packs' && props.row.qty_packs">
+            <div class="text-weight-medium">{{ props.row.qty_packs }}</div>
+            <div class="text-caption text-grey-7">{{ props.row.qty_base }}</div>
+          </template>
+          <template v-else>
+            <div class="text-weight-medium">{{ props.row.qty_base || props.row.qty_text }}</div>
+            <div v-if="props.row.qty_packs" class="text-caption text-grey-7">{{ props.row.qty_packs }}</div>
+          </template>
+        </q-td>
+      </template>
       <template #body-cell-expiry="props">
         <q-td :props="props" :class="expiryClass(props.row.expiry_date)">{{ fmt(props.row.expiry_date) }}</q-td>
       </template>
@@ -65,7 +80,7 @@
 <script setup>
 // Остатки по товарам, складам и партиям: «5,25 упак. / 5 упак. 2 таб.» (упаковки и штуки).
 // Склады отделений здесь не показываются — они в «Склад → Отделения» (ADR-024).
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { apiGet } from '@/api'
 import { can } from '@/session'
 import { money } from '@/modules/catalog/money'
@@ -89,6 +104,10 @@ function expiryClass(iso) {
   const days = (new Date(iso) - new Date()) / 86400000
   return days < 0 ? 'text-negative text-weight-bold' : days < 90 ? 'text-warning text-weight-medium' : ''
 }
+// Как показывать остаток: на складе удобнее упаковками («4 фл. 37 мл»), в отделениях —
+// в единицах учёта («437 мл»). Выбор запоминается на этом компьютере.
+const qtyMode = ref((() => { try { return localStorage.getItem('stock-qty-mode') || 'packs' } catch { return 'packs' } })())
+watch(qtyMode, (v) => { try { localStorage.setItem('stock-qty-mode', v) } catch { /* без хранилища */ } })
 const showCost = can('catalog.view_cost') // закупочные цены — только с особым правом
 const columns = [
   { name: 'item', label: 'Товар', field: 'item_name', align: 'left', sortable: true, classes: 'text-weight-medium' },

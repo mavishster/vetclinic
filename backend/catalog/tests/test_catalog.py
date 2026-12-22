@@ -346,3 +346,14 @@ def test_unit_can_take_place_of_removed_one(db) -> None:
     rows = list(saved.units.all())
     assert len(rows) == 1
     assert rows[0].unit == unit and rows[0].price == D("60.00")
+
+
+def test_qty_parts_for_stock_page() -> None:
+    """Склад показывает упаковками, отделения — в единицах учёта: обе части отдельно."""
+    from decimal import Decimal as D
+
+    from catalog.services import _qty_parts
+
+    units = [(D("1"), "мл"), (D("2"), "амп."), (D("20"), "упак.")]
+    assert _qty_parts(D("437"), "мл", units) == ("437 мл", "21 упак. 8 амп. 1 мл")
+    assert _qty_parts(D("12"), "шт.", [(D("1"), "шт.")]) == ("12 шт.", "")
