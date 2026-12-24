@@ -75,7 +75,16 @@
           @keydown.enter.prevent="scan"><template #prepend><q-icon name="qr_code_scanner" /></template></q-input>
         <q-select v-model="picked" :options="found" option-value="item_unit" option-label="label" emit-value use-input input-debounce="300"
           outlined dense class="col-12 col-sm-8" label="Добавить товар: название или артикул" @filter="searchItems"
-          @update:model-value="addFromSearch" />
+          @update:model-value="addFromSearch">
+          <template #option="scope">
+            <q-item v-bind="scope.itemProps">
+              <q-item-section>
+                <q-item-label>{{ scope.opt.item_name }} — {{ scope.opt.unit_name }}</q-item-label>
+                <q-item-label caption>на складе {{ scope.opt.stock_text }}<template v-if="scope.opt.barcodes?.length"> · шк {{ scope.opt.barcodes.join(', ') }}</template></q-item-label>
+              </q-item-section>
+            </q-item>
+          </template>
+        </q-select>
       </div>
 
       <q-markup-table flat bordered dense wrap-cells>
@@ -93,7 +102,7 @@
         </thead>
         <tbody>
           <tr v-for="(line, i) in form.lines" :key="line.id || line._key">
-            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= <template v-if="lineRatio(line) === 1 && packsText(base(line), line.units)"><b>{{ packsText(base(line), line.units) }}</b> · </template>{{ base(line) }} {{ line.base_unit }}</div></td>
+            <td>{{ line.item_name }}<div class="text-caption text-grey-7">= <template v-if="lineRatio(line) === 1 && packsText(base(line), line.units)"><b>{{ packsText(base(line), line.units) }}</b> · </template>{{ base(line) }} {{ line.base_unit }}<template v-if="unitOf(line)?.barcodes?.length"> · шк {{ unitOf(line).barcodes.join(', ') }}</template></div></td>
             <td style="min-width: 110px">
               <q-select v-model="line.item_unit" :options="line.units" option-value="item_unit" option-label="unit_name" emit-value
                 map-options dense borderless :readonly="locked" />

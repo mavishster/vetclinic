@@ -772,6 +772,7 @@ def item_units_of(item_ids: Iterable[Any]) -> QuerySet[ItemUnit]:
     return (
         ItemUnit.objects.filter(item_id__in=list(item_ids))
         .select_related("unit", "item__base_unit")
+        .prefetch_related("extra_barcodes")
         .order_by("item_id", "-ratio")
     )
 

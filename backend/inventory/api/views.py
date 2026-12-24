@@ -327,7 +327,12 @@ class DocumentViewSet(VersionedUpdateMixin, viewsets.ModelViewSet):  # type: ign
         result: dict[str, list[dict[str, Any]]] = {}
         for u in catalog.item_units_of(list(items)):
             result.setdefault(str(u.item_id), []).append(
-                {"item_unit": str(u.pk), "unit_name": u.unit.name, "ratio": _text(u.ratio)}
+                {
+                    "item_unit": str(u.pk),
+                    "unit_name": u.unit.name,
+                    "ratio": _text(u.ratio),
+                    "barcodes": _barcodes(u),
+                }
             )
         return Response(result)
 
@@ -541,10 +546,17 @@ class StockViewSet(viewsets.ViewSet):
                     "for_purchase": u.for_purchase,
                     "stock": _text(stock),
                     "stock_text": text(u.item_id, stock),
+                    # Штрихкоды единицы — сверить с коробкой при выборе из поиска.
+                    "barcodes": _barcodes(u),
                     **scanned,
                 }
             )
         return Response(result)
+
+
+def _barcodes(unit: Any) -> list[str]:
+    """Штрихкоды единицы: основной и дополнительные (от разных производителей)."""
+    return [c for c in [unit.barcode, *(b.code for b in unit.extra_barcodes.all())] if c]
 
 
 class MinStockSerializer(serializers.ModelSerializer):  # type: ignore[type-arg]
