@@ -1,6 +1,7 @@
 """API счетов: счёт со строками, выполнение и откат, подбор позиций, печать, отчёт."""
 
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from django.db.models import F, Q, QuerySet
@@ -14,7 +15,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from billing import analysis, services
+from billing import analysis, consumption, services
 from billing.models import Invoice, InvoiceLine
 from clients import services as clients
 from core import services as core
@@ -483,6 +484,58 @@ class AnalysisLinesView(_InvoiceReport):
                 columns.append(("cost", "Себестоимость", 14))
             return xlsx_response("analysis-lines.xlsx", "Строки счетов", columns, data["lines"])
         data["lines"] = reports.as_text(data["lines"], hide)
+        return Response(data)
+
+
+class ConsumptionReportView(_InvoiceReport):
+    """Расход препаратов по месяцам (6.14 А): ?year=&path=&group=&substance=&drug_group=
+    &doctor=&search= (&export=xlsx). Позиция × 12 месяцев, итог, прошлый год, %."""
+
+    def get(self, request: Request) -> HttpResponse:
+        try:
+            year = int(request.query_params.get("year") or timezone.localdate().year)
+        except ValueError as exc:
+            raise ValidationError({"year": "Укажите год числом."}) from exc
+        data = consumption.report(year, consumption.filters_from(request.query_params))
+        hide = set() if can_view_cost(request) else {"cost"}
+        if reports.wants_excel(request):
+            names = [
+                "Янв",
+                "Фев",
+                "Мар",
+                "Апр",
+                "Май",
+                "Июн",
+                "Июл",
+                "Авг",
+                "Сен",
+                "Окт",
+                "Ноя",
+                "Дек",
+            ]
+            columns = [
+                ("name", "Позиция", 40),
+                ("group", "Группа", 18),
+                ("base_unit", "Ед. учёта", 9),
+            ]
+            columns += [(f"m{i}", n, 8) for i, n in enumerate(names)]
+            columns += [
+                ("total", f"Итого {year}", 11),
+                ("total_text", "Итого упаковками", 22),
+                ("prev_total", f"Итого {year - 1}", 11),
+                ("change", "Изм., %", 8),
+                ("amount", "Выручка", 13),
+            ]
+            if not hide:
+                columns.append(("cost", "Себестоимость", 14))
+            rows = [
+                {**r, **{f"m{i}": Decimal(v) for i, v in enumerate(r["months"])}}
+                for r in data["rows"]
+            ]
+            return xlsx_response(f"rashod-{year}.xlsx", f"Расход {year}", columns, rows)
+        data["rows"] = reports.as_text(data["rows"], hide)
+        data["totals"] = reports.as_text([data["totals"]], hide)[0]
+        data["month_amount"] = [str(m) for m in data["month_amount"]]
         return Response(data)
 
 

@@ -1273,3 +1273,70 @@ def _merge_limits(model: Any, key: str, field: str, merge: Any) -> int:
     for row in kept.values():
         row.save()
     return len(touched)
+
+
+OUTFLOW_KINDS = {
+    "department": "расход отделений",
+    "write_off": "списание",
+    "shortage": "недостача (инвентаризация)",
+}
+
+
+def outflow_by_item_month(date_from: date, date_to: date) -> list[dict[str, Any]]:
+    """Выбытие товара не по счетам — по позиции, месяцу и пути (для отчёта «Расход препаратов»):
+    department — расход отделений (недостача при пересчёте склада отделения, списание на
+    отделение); write_off — списание (просрочка, бой…); shortage — недостача инвентаризации
+    основного склада. Продажи по счетам здесь не считаются — их даёт billing; перемещения и
+    возврат поставщику — не расход. Откаченные документы не учитываются (ADR-004)."""
+    from collections import defaultdict
+    from datetime import datetime
+
+    from django.contrib.contenttypes.models import ContentType
+    from django.db.models.functions import TruncMonth
+
+    zone = timezone.get_current_timezone()
+    start = datetime.combine(date_from, datetime.min.time(), zone)
+    end = datetime.combine(date_to, datetime.min.time(), zone) + timedelta(days=1)
+    moves = StockMovement.objects.effective().filter(
+        document_type=ContentType.objects.get_for_model(StockDocument),
+        qty_base__lt=0,
+        posted_at__gte=start,
+        posted_at__lt=end,
+    )
+    docs = {
+        d["id"]: d
+        for d in StockDocument.objects.filter(pk__in=moves.values("document_id")).values(
+            "id", "kind", "department_id"
+        )
+    }
+    department_stores = set(
+        Warehouse.objects.filter(kind=Warehouse.Kind.DEPARTMENT).values_list("pk", flat=True)
+    )
+    out: dict[tuple[Any, Any, str], dict[str, Decimal]] = defaultdict(
+        lambda: {"qty": ZERO, "cost": ZERO}
+    )
+    rows = (
+        moves.annotate(month=TruncMonth("posted_at", tzinfo=zone))
+        .values("item_id", "month", "document_id", "warehouse_id")
+        .annotate(qty=Sum("qty_base"), cost=Sum(F("qty_base") * F("cost_per_base")))
+        .order_by()
+    )
+    for r in rows:
+        doc = docs.get(r["document_id"])
+        if doc is None:
+            continue
+        in_department = r["warehouse_id"] in department_stores
+        if doc["kind"] == StockDocument.Kind.WRITE_OFF:
+            kind = "department" if (doc["department_id"] or in_department) else "write_off"
+        elif doc["kind"] == StockDocument.Kind.INVENTORY:
+            kind = "department" if in_department else "shortage"
+        else:
+            continue
+        month = r["month"].date() if hasattr(r["month"], "date") else r["month"]
+        acc = out[(r["item_id"], month, kind)]
+        acc["qty"] -= r["qty"] or ZERO
+        acc["cost"] -= r["cost"] or ZERO
+    return [
+        {"item": item, "month": month, "kind": kind, **values}
+        for (item, month, kind), values in out.items()
+    ]

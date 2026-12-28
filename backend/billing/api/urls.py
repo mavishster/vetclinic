@@ -11,6 +11,7 @@ urlpatterns = [
     path("reports/sales/", views.SalesReportView.as_view(), name="report-sales"),
     path("reports/top-items/", views.TopItemsReportView.as_view(), name="report-top-items"),
     path("reports/analysis/", views.AnalysisReportView.as_view(), name="report-analysis"),
+    path("reports/consumption/", views.ConsumptionReportView.as_view(), name="report-consumption"),
     path(
         "reports/analysis/lines/", views.AnalysisLinesView.as_view(), name="report-analysis-lines"
     ),

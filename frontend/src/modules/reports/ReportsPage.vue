@@ -33,6 +33,7 @@
     </div>
 
     <SalesAnalysis v-if="tab === 'analysis'" :from="from" :to="to" />
+    <ConsumptionReport v-else-if="tab === 'consumption'" />
 
     <q-table v-else :rows="rows" :columns="columns" row-key="key" flat bordered dense :loading="loading" :pagination="{ rowsPerPage: 100 }"
       :no-data-label="current.empty" rows-per-page-label="Строк на странице">
@@ -59,6 +60,7 @@ import { apiGet } from '@/api'
 import { can } from '@/session'
 import { money } from '@/modules/catalog/money'
 import SalesAnalysis from './SalesAnalysis.vue'
+import ConsumptionReport from './ConsumptionReport.vue'
 
 const showCost = can('catalog.view_cost')
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -101,6 +103,7 @@ const ALL_TABS = [
   },
   // Анализ продаж — свой экран: фильтры, группировка, счета по строке (ADR-027).
   { name: 'analysis', label: 'Анализ продаж', icon: 'query_stats', perm: 'billing.view_invoice', period: true, empty: '', columns: () => [] },
+  { name: 'consumption', label: 'Расход препаратов', icon: 'medication', perm: 'billing.view_invoice', period: false, empty: '', columns: () => [] },
   {
     name: 'debtors', label: 'Должники', icon: 'money_off', perm: 'billing.view_invoice', period: false, excel: 'billing/reports/debtors/',
     empty: 'Должников нет', barField: 'debt',

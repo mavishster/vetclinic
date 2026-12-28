@@ -1138,3 +1138,36 @@ def merge_items(merge: Any) -> list[tuple[str, int]]:
         InvoiceLine, merge, item_field="item", unit_field="item_unit", qty_fields=("qty_base",)
     )
     return [("строки счетов", lines)]
+
+
+def sales_by_item_month(
+    date_from: date, date_to: date, *, kind: str = "goods", doctor: str = ""
+) -> list[dict[str, Any]]:
+    """Продано по проведённым счетам (и перенесённым из VetManager) — по позиции и месяцу:
+    количество в единицах учёта, выручка, себестоимость, число счетов. Для отчёта
+    «Расход препаратов» (analytics). Строка-заголовок комбинации не считается — её состав."""
+    from django.db.models.functions import TruncMonth
+
+    from billing import analysis
+
+    rows = analysis.lines(date_from, date_to, {"kind": kind, "doctor": doctor})
+    month = TruncMonth("invoice__date", tzinfo=timezone.get_current_timezone())
+    return [
+        {
+            "item": r["item_id"],
+            "month": r["month"].date() if hasattr(r["month"], "date") else r["month"],
+            "qty": r["qty"] or Decimal("0"),
+            "amount": r["amount"] or Decimal("0"),
+            "cost": r["cost"] or Decimal("0"),
+            "invoices": r["invoices"],
+        }
+        for r in rows.annotate(month=month)
+        .values("item_id", "month")
+        .annotate(
+            qty=Sum("qty_base"),
+            amount=Sum("amount"),
+            cost=Sum("cost"),
+            invoices=Count("invoice", distinct=True),
+        )
+        .order_by()
+    ]
