@@ -36,6 +36,7 @@ export default [
     meta: { perm: 'core.view_counterparty' },
   },
   { path: 'roles', component: () => import('./RolesPage.vue'), meta: { perm: 'auth.view_group' } },
+  { path: 'audit', component: () => import('./AuditLogPage.vue'), meta: { perm: 'core.view_audit_log' } },
   { path: 'clinic-settings', component: () => import('./ClinicSettingsPage.vue'), meta: { perm: 'core.view_clinic' } },
   { path: 'print-templates', component: () => import('./PrintTemplatesPage.vue'), meta: { perm: 'core.view_printtemplate' } },
 ]

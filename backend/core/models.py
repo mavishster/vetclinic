@@ -773,7 +773,10 @@ class RejectedWrite(models.Model):
         verbose_name = "отклонённое сохранение"
         verbose_name_plural = "отклонённые сохранения"
         default_permissions = ()
-        permissions = [("view_rejected_writes", "Смотреть отклонённые сохранения")]
+        permissions = [
+            ("view_rejected_writes", "Смотреть отклонённые сохранения"),
+            ("view_audit_log", "Смотреть журнал действий сотрудников"),
+        ]
         ordering = ["-created_at"]
 
     def __str__(self) -> str:

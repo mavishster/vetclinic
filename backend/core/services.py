@@ -151,6 +151,7 @@ _EXTRA_SPECIALS = {
     "core": [
         ("core.force_unlock", "Снимать чужую блокировку правки"),
         ("core.view_rejected_writes", "Смотреть отклонённые сохранения"),
+        ("core.view_audit_log", "Смотреть журнал действий сотрудников"),
     ],
 }
 
