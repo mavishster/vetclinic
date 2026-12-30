@@ -40,6 +40,7 @@ export default [
       { title: 'Остатки', icon: 'inventory_2', to: '/inventory/stock', perm: 'inventory.view_stockmovement' },
       { title: 'На оперативный', icon: 'move_down', to: '/inventory/transfer', perm: 'inventory.add_stockdocument' },
       { title: 'Отделения', icon: 'domain', to: '/inventory/departments', perm: DEPARTMENT_PERMS },
+      { title: 'Пересмотр цен', icon: 'price_change', to: '/inventory/pricing', perm: 'inventory.manage_prices' },
       { title: 'Документы склада', icon: 'local_shipping', to: '/inventory/documents', perm: 'inventory.view_stockdocument' },
     ],
   },

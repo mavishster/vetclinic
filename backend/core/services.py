@@ -474,7 +474,11 @@ ROLE_TEMPLATES: list[dict[str, Any]] = [
             "core.counterparty": [_V, _E],
             "core.reportsaccess": [_V],
         },
-        "special": ["inventory.rollback_stockdocument", "catalog.view_cost"],
+        "special": [
+            "inventory.rollback_stockdocument",
+            "inventory.manage_prices",
+            "catalog.view_cost",
+        ],
     },
     {
         "code": "signing_station",

@@ -594,6 +594,47 @@ def sale_units(item: Item) -> QuerySet[ItemUnit]:
 # --- История цен -------------------------------------------------------------------
 
 
+class NewPrice(TypedDict):
+    item_unit: Any  # id единицы
+    price: Decimal
+    was: Decimal | None  # цена, которую видел человек: изменилась — не перезаписываем
+
+
+@transaction.atomic
+def set_prices(changes: list[NewPrice]) -> int:
+    """Поставить фиксированные цены единицам (ADR-030). Все или ничего.
+
+    Единица и её товар становятся «для продажи»: цену ставят тому, что продают.
+    """
+    ids = [str(c["item_unit"]) for c in changes]
+    units = {
+        str(u.pk): u
+        for u in ItemUnit.objects.select_for_update(of=("self",))
+        .select_related("item", "unit")
+        .filter(pk__in=ids, item__is_deleted=False)
+    }
+    for change in changes:
+        unit = units.get(str(change["item_unit"]))
+        if unit is None:
+            raise CatalogError("Единицу товара убрали из карточки — обновите страницу.")
+        if (unit.price or None) != (change["was"] or None):  # 0 — всё равно что нет цены
+            raise CatalogError(
+                f"«{unit.item.name}» ({unit.unit.name}): цену уже изменил другой сотрудник. "
+                "Обновите страницу и проверьте."
+            )
+        if change["price"] <= 0:
+            raise CatalogError(f"«{unit.item.name}» ({unit.unit.name}): цена должна быть больше 0.")
+        unit.pricing = ItemUnit.Pricing.FIXED
+        unit.price = change["price"]
+        unit.for_sale = True
+        _check_unit(unit.item, unit)
+        unit.save()
+        if not unit.item.for_sale:
+            unit.item.for_sale = True
+            unit.item.save(update_fields=["for_sale"])
+    return len(changes)
+
+
 class PriceChange(TypedDict):
     date: Any
     user: str

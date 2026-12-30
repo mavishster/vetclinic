@@ -18,6 +18,7 @@ export default [
   { path: 'inventory/stock', component: () => import('./StockPage.vue'), meta: { perm: 'inventory.view_stockmovement' } },
   { path: 'inventory/documents', component: () => import('./DocumentsPage.vue'), meta: { perm: 'inventory.view_stockdocument' } },
   { path: 'inventory/transfer', component: () => import('./TransferPage.vue'), meta: { perm: 'inventory.add_stockdocument' } },
+  { path: 'inventory/pricing', component: () => import('./PricingPage.vue'), meta: { perm: 'inventory.manage_prices' } },
   { path: 'inventory/departments', component: () => import('./DepartmentsPage.vue'), meta: { perm: DEPARTMENT_PERMS } },
   {
     path: 'directories/departments',

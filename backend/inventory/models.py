@@ -181,6 +181,8 @@ class StockDocument(Document):
     class Meta(Document.Meta):
         permissions = [
             ("rollback_stockdocument", "Откатывать выполненные складские документы"),
+            # ADR-030: видны закупочные цены, меняются цены продажи.
+            ("manage_prices", "Цены: пересмотр после приходов и правила наценки"),
         ]
         verbose_name = "складской документ"
         verbose_name_plural = "складские документы"
@@ -256,6 +258,10 @@ class StockLine(LineModel):
         blank=True,
         related_name="+",
     )
+    # Приход: цена продажи товара пересмотрена от этой закупочной цены за единицу строки
+    # (ADR-030). Обычно равна price; другая — если price со скидкой, а цену считали от обычной.
+    # Пусто — по этому приходу цену ещё не пересматривали.
+    reviewed_price = MoneyField("цена пересмотрена от", null=True, blank=True, editable=False)
     # Порядок строк: больше — выше. Последняя добавленная (или отсканированная) — первой,
     # и после перезагрузки тоже (core.lines: новая строка и «наверх» получают следующий номер).
     position = models.PositiveIntegerField(default=0)
@@ -356,3 +362,41 @@ class MinStock(BaseModel):
 
     def __str__(self) -> str:
         return f"{self.item}: {self.min_qty}"
+
+
+def default_markup_tiers() -> list[dict[str, str | None]]:
+    """Наценка по закупочной цене упаковки — ступени задала клиника (30.12.2026)."""
+    return [
+        {"up_to": "200", "percent": "100"},
+        {"up_to": "500", "percent": "90"},
+        {"up_to": None, "percent": "80"},
+    ]
+
+
+class PricingSettings(BaseModel):
+    """Правила формирования цен (ADR-030). Одна запись на систему."""
+
+    # [{"up_to": "200", "percent": "100"}, …, {"up_to": null, "percent": "80"}]: до 200 — 100 %.
+    tiers = models.JSONField("наценка по цене упаковки", default=default_markup_tiers)
+    part_percent = models.DecimalField(
+        "надбавка при продаже частью упаковки, %", max_digits=5, decimal_places=2, default=0
+    )
+    # [{"unit": "амп.", "price": "100"}]: дешевле не предлагать.
+    min_prices = models.JSONField("минимальная цена единицы", default=list, blank=True)
+    rounding = MoneyField("округлять вверх до", default=10)
+    threshold_percent = models.DecimalField(
+        "напоминать, если закупка изменилась на, %", max_digits=5, decimal_places=2, default=5
+    )
+    remind_days = models.PositiveSmallIntegerField("напоминать раз в N дней", default=7)
+    # id товаров без цены, которые отдельно не продают (бинты, перчатки): не напоминать.
+    not_sold = models.JSONField("не продаём отдельно", default=list, blank=True, editable=False)
+    # Кто нажал «Напомнить позже»: {id сотрудника: до какого момента не показывать}.
+    snoozed = models.JSONField("отложенные напоминания", default=dict, blank=True, editable=False)
+
+    class Meta:
+        verbose_name = "правила цен"
+        verbose_name_plural = "правила цен"
+        default_permissions = ()  # особое право inventory.manage_prices
+
+    def __str__(self) -> str:
+        return "Правила цен"

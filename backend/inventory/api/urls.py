@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from inventory.api import departments, views
+from inventory.api import departments, pricing, views
 
 router = DefaultRouter()
 router.register("warehouses", views.WarehouseViewSet, basename="warehouse")
@@ -12,6 +12,12 @@ router.register("stock", views.StockViewSet, basename="stock")
 router.register("min-stock", views.MinStockViewSet, basename="min-stock")
 
 urlpatterns = [
+    path("pricing/", pricing.PricingView.as_view(), name="pricing"),
+    path("pricing/receipts/", pricing.PricingReceiptsView.as_view(), name="pricing-receipts"),
+    path("pricing/apply/", pricing.PricingApplyView.as_view(), name="pricing-apply"),
+    path("pricing/calculate/", pricing.PricingCalculateView.as_view(), name="pricing-calculate"),
+    path("pricing/settings/", pricing.PricingSettingsView.as_view(), name="pricing-settings"),
+    path("pricing/alert/", pricing.PricingAlertView.as_view(), name="pricing-alert"),
     path("labels/", views.LabelsView.as_view(), name="stock-labels"),
     path("reports/turnover/", views.TurnoverReportView.as_view(), name="report-turnover"),
     path("transfer/", views.TransferView.as_view(), name="stock-transfer"),

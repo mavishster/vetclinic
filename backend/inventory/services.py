@@ -286,6 +286,10 @@ def _build_line(document: StockDocument, data: Any, line: StockLine | None = Non
         else None,
         qty_expected=data.get("qty_expected") if document.kind == K.INVENTORY else None,
         checklist_row=data.get("checklist_row") if document.kind == K.INVENTORY else None,
+        # Отметка «цену пересмотрели» (ADR-030) живёт, пока закупка в строке та же.
+        reviewed_price=line.reviewed_price
+        if line is not None and line.item_unit_id == unit.pk and line.price == price
+        else None,
         position=data.get("position") or 0,
     )
 

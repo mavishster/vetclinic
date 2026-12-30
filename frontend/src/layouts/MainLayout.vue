@@ -12,6 +12,8 @@
         <TasksBell v-if="can('inpatient.view_hospitalization')" />
         <!-- Отделения: остатки не внесены, давно не было выдачи, ниже нормы -->
         <DepartmentAlertsBell />
+        <!-- Цены: закупка изменилась — пора пересмотреть -->
+        <PricingBell v-if="can('inventory.manage_prices')" />
         <q-btn flat no-caps icon="account_circle" :label="$q.screen.gt.xs ? session.user?.short_name || session.user?.username : ''">
           <q-menu anchor="bottom right" self="top right">
             <q-list style="min-width: 200px">
@@ -100,6 +102,7 @@
 import TasksBell from '@/modules/inpatient/TasksBell.vue'
 import ChangePasswordForm from '@/modules/core/ChangePasswordForm.vue'
 import DepartmentAlertsBell from '@/modules/inventory/DepartmentAlertsBell.vue'
+import PricingBell from '@/modules/inventory/PricingBell.vue'
 import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { pendingEditors } from '@/composables/useEditor'
 import { applyFavicon, logoUrl } from '@/modules/core/logo'
